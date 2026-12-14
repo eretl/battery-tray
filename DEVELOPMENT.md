@@ -1,0 +1,184 @@
+# Developing Battery Tray
+
+Battery Tray is a single Rust exe (about 670 KB) for Windows. It uses the Win32 API
+directly through `windows-sys`, `hidapi` for USB devices and `ab_glyph` for text, and
+draws its own UI. It has no other runtime dependencies. For what the app does, see the
+[README](README.md).
+
+## Build
+
+Needs [Rust](https://rustup.rs) with the MSVC toolchain on Windows.
+
+```powershell
+cargo build --release
+cargo test --release
+```
+
+The exe is written to `target\release\battery-tray.exe`. The C runtime is linked
+statically (see `.cargo/config.toml`), so the exe runs on its own. `build.rs` embeds the
+icon (`assets/app.ico`) and version information from `Cargo.toml`.
+
+The setup is built with [Inno Setup 6](https://jrsoftware.org/isinfo.php):
+
+```powershell
+iscc /DAppVersion=1.0.0 installer\BatteryTray.iss
+```
+
+## Source layout
+
+| Path | What it is |
+| --- | --- |
+| `src/main.rs` | Message loop, tray icons, flyout window, settings, alerts, polling thread. |
+| `src/ui.rs` | Software renderer (canvas, fonts, icons) and the flyout, settings, details and menu layouts. |
+| `src/menu.rs` | Windows 11 style popup menus (tray menu, alert-level drop-down). |
+| `src/tray.rs` | `Shell_NotifyIcon` wrapper. |
+| `src/a11y.rs` | Hand-written MSAA `IAccessible` for screen readers (bridged to UI Automation by Windows). |
+| `src/history.rs` | Battery history file and the time-left estimate. |
+| `src/updater.rs` | Manual update check and install from GitHub releases. |
+| `src/i18n.rs` | Loads the language files. |
+| `src/devices/` | Battery reader add-ins (see below). |
+| `lang/` | Translations. |
+| `installer/` | Inno Setup script. |
+| `assets/` | App icon and the script that builds it. |
+
+## Adding a device
+
+Battery readers are add-ins in [`src/devices/`](src/devices):
+
+| File | What it does |
+| --- | --- |
+| `mod.rs` | The `Provider` trait, and the list of add-ins and HID devices. |
+| `hid.rs` | Generic HID add-in: finds and opens each device in `HID_DEVICES`. |
+| `logitech.rs` | Logitech HID++ 2.0 (`hidpp20_battery`) and the G305 entry. |
+| `steelseries.rs` | SteelSeries Arctis status report and the Arctis Nova 7X Gen 2 entry. |
+| `bluetooth.rs` | All paired Bluetooth devices that report a battery level. |
+| `valve.rs` | Experimental: Valve controllers (VID 28DE), read from their status reports. |
+
+**A HID device** (most USB dongles) only needs a `HidSpec` and a read function. For
+example, another Logitech mouse on a LIGHTSPEED receiver:
+
+```rust
+// src/devices/logitech.rs
+pub const G502_LIGHTSPEED: HidSpec = HidSpec {
+    name: "Logitech G502 Lightspeed", // shown in the flyout; keep it stable (pins use it)
+    kind: Kind::Mouse,                // picks the tray and flyout icon
+    vid: 0x046D,
+    pid: 0xC539,                      // the receiver's product ID
+    interface: 2,                     // HID++ long-report collection
+    usage_page: 0xFF00,
+    usage: 0x02,
+    read: |dev| hidpp20_battery(dev, 1),
+};
+```
+
+Then add it to `HID_DEVICES` in `src/devices/mod.rs`. The `read` function gets the opened
+HID collection and returns `Some(State { level, charging })`, or `None` when the device is
+off.
+
+**Anything else** (another protocol, or a list of devices that changes) implements
+`Provider` and is added to `providers()` in `src/devices/mod.rs`:
+
+```rust
+pub trait Provider: Send {
+    /// `live`: may wake wireless devices for a fresh value (about once a minute).
+    fn poll(&mut self, live: bool) -> Vec<Reading>;
+}
+```
+
+**Finding a device's details.** Run `battery-tray.exe --probe-hid 046D` with the
+vendor ID. It writes `hid-probe.txt` in the current folder, listing the vendor's HID
+collections (product ID, interface, usage page, usage) and a few seconds of their
+reports. Device Manager also shows the IDs (Details → Hardware Ids). A device that has no
+vendor-specific collection (usage page FF00 or above) usually can't report its battery.
+Logitech's basic C542 "Wireless Receiver" is an example.
+
+**Valve controllers.** `valve.rs` decodes the Steam Controller's status report as
+documented by the Linux `hid-steam` driver, but hasn't been tested with hardware. If a
+controller doesn't show up, run `battery-tray.exe --probe-valve` with it on, move a stick
+during the 6-second probe, and look at (or share) `valve-probe.txt`.
+
+Use `cargo run --release -- --print` to check the readings.
+
+## Translations
+
+Each language is a text file in [`lang/`](lang), named by language code (`cs.lang`,
+`de.lang`, …), with one `key = value` line per string. `#` starts a comment, and `{}`
+is replaced with a value (a time, version or duration). `en.lang` lists every key.
+
+- **To add a language to the app**: add `lang/<code>.lang`, then add it to `BUILTIN` in
+  `src/i18n.rs`. The files are built into the exe.
+- **To try a translation without rebuilding**: put a `lang` folder next to
+  `BatteryTray.exe` with your file in it (the portable zip already has one). A file there
+  replaces the built-in language of the same name.
+- **To add a string**: add the key to the `strings!` list in `src/i18n.rs` and to every
+  language file. Keys missing from a file fall back to English.
+
+The language follows the Windows display language: `pt-BR` is tried first as
+`pt-BR.lang`, then as `pt.lang`. Set `BATTERY_TRAY_LANG` to test another one.
+
+## Command-line options
+
+| Option | Effect |
+| --- | --- |
+| `--print` | Print the battery readings and exit. |
+| `--check-update` | Check GitHub for a newer release, print the result and exit. |
+| `--probe-hid <VID>` | Write `hid-probe.txt`: the vendor's HID collections and sample reports. |
+| `--probe-valve` | The same for Valve devices, written to `valve-probe.txt`. |
+| `--flyout`, `--keyboard`, `--settings` | Open the flyout (with keyboard focus, or on the settings page) at startup. |
+| `--tray-menu` | Open the tray icon's right-click menu at startup. |
+| `--test-alert` | Pretend the first device is at 9% to show a low-battery notification. |
+| `--render-test <dir>` | Write the tray icons as raw RGBA files to `<dir>`. |
+| `--render-flyout <dir> [scale]` | Draw the main, settings and details views with the current readings as raw BGRA files (`<view>_<w>x<h>.bgra`), without a window. The README screenshots are made this way. |
+| `--render-app-icon <dir>` | Write the app icon sizes used to build `assets/app.ico`. |
+| `--updated` | Used by the updater: wait for the previous copy to exit before starting. |
+
+| Environment variable | Effect |
+| --- | --- |
+| `BATTERY_TRAY_LANG` | Language code (`cs`, `de-AT`, …) instead of the Windows language. |
+| `BATTERY_TRAY_MAX_ROWS` | Devices shown before the list scrolls (default 3). |
+| `BATTERY_TRAY_UPDATE_REPO` | `owner/name` of the GitHub repository to check for updates, e.g. a fork. |
+| `BATTERY_TRAY_DEBUG` | Log notification calls to stderr. |
+
+## How updates work
+
+The update check is manual: the **Check for updates** button on the Settings page asks
+`api.github.com/repos/<repository>/releases/latest`. The repository comes from
+`repository` in `Cargo.toml`. A release whose tag is a higher version than
+`CARGO_PKG_VERSION` is offered as an update:
+
+- **Installed copies** (Inno Setup's `unins000.exe` is next to the exe) download the
+  release's `*-setup.exe` and run it with `/SILENT /UPDATE=1`. The app quits, and the
+  setup starts the new version when it finishes.
+- **Portable copies** download the release's `BatteryTray.exe`. The running exe is renamed
+  to `BatteryTray.exe.old`, the new one is put in its place and started with `--updated`,
+  and the next start deletes the `.old` file.
+
+So every release needs the setup and the bare `BatteryTray.exe` attached. The workflow
+does that.
+
+## Releases
+
+Every push and pull request runs the GitHub Actions workflow
+([`.github/workflows/release.yml`](.github/workflows/release.yml)). It builds, runs the
+tests, and keeps these as workflow artifacts:
+
+- `BatteryTray-<version>-portable.zip`: exe, README and the `lang` folder
+- `BatteryTray-<version>-setup.exe`
+- `BatteryTray.exe`
+
+To publish a release, raise `version` in `Cargo.toml`, commit, and push a matching tag.
+The workflow attaches the three files to a GitHub release:
+
+```powershell
+git tag v1.1.0
+git push origin v1.1.0
+```
+
+## Settings and data
+
+| What | Where |
+| --- | --- |
+| Pinned and hidden devices | `HKCU\Software\BatteryTray`, values `Pinned` and `Hidden` (names, one per line) |
+| Alert levels | `HKCU\Software\BatteryTray`, value `AlertLevels`: `name<TAB>level` lines, 0 = off; devices left out use 20% |
+| Start with Windows | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, value `BatteryTray` |
+| Battery history | `%LOCALAPPDATA%\BatteryTray\history.tsv`: `time<TAB>device<TAB>level<TAB>charging`, 7 days |
