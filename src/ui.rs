@@ -677,7 +677,7 @@ const CHART_H: f32 = 188.0;
 
 /// Logical height of the settings view listing `devices` devices.
 pub fn settings_height(devices: usize) -> f32 {
-    HEADER_H + STARTUP_H + SUBHEAD_H + list_h(devices.min(max_rows()), DEVICE_H) + 8.0 + ABOUT_H + 12.0
+    HEADER_H + SUBHEAD_H + list_h(devices.min(max_rows()), DEVICE_H) + 24.0 + STARTUP_H + ABOUT_H + 12.0
 }
 
 const ABOUT_H: f32 = 64.0;
@@ -1015,18 +1015,6 @@ fn render_settings(c: &mut Canvas, s: f32, t: &Theme, m: &FlyoutModel, tg: &mut 
     let cw = w - 24.0 * s;
     let mut y = HEADER_H * s;
 
-    // Start with Windows
-    let r = [x, y, cw, (STARTUP_H - 4.0) * s];
-    let (hover, _) = tg.push(r, 8.0 * s, Action::Startup);
-    card(c, t, s, r, hover);
-    let cy = y + r[3] / 2.0;
-    c.glyph('\u{E7E8}', 16.0 * s, x + 26.0 * s, cy, t.text);
-    let tx = x + cw - 16.0 * s - 40.0 * s;
-    let label = ellipsize(&fo.regular, 14.0 * s, tr.start_with_windows, tx - x - 64.0 * s);
-    c.text(&fo.regular, 14.0 * s, x + 52.0 * s, cy + 5.0 * s, &label, t.text);
-    toggle(c, t, s, tx, cy, m.startup, false);
-    y += STARTUP_H * s;
-
     // Devices
     c.text(&fo.semibold, 14.0 * s, x + 4.0 * s, y + 24.0 * s, tr.devices, t.text);
     y += SUBHEAD_H * s;
@@ -1075,61 +1063,63 @@ fn render_settings(c: &mut Canvas, s: f32, t: &Theme, m: &FlyoutModel, tg: &mut 
         c.glyph('\u{E70D}', 12.0 * s, combo[0] + combo[2] - 16.0 * s, row_cy, t.text2);
     });
 
-    // About: version, update status and the update button.
-    use crate::updater::Status;
-    let ay = list.1[1] + 8.0 * s;
-    let ah = ABOUT_H * s;
-    card(c, t, s, [x, ay, cw, ah], false);
-    let cy = ay + ah / 2.0;
-    c.glyph('\u{E946}', 16.0 * s, x + 26.0 * s, cy, t.text);
-    let (label, primary, busy) = match m.update {
-        Status::Available(_) => (tr.update, true, false),
-        Status::Checking => (tr.checking, false, true),
-        Status::Downloading => (tr.downloading, false, true),
-        _ => (tr.check_updates, false, false),
-    };
-    let right = x + cw - 16.0 * s;
-    let bw = (measure(&fo.regular, 14.0 * s, label) + 24.0 * s).min(cw * 0.5);
-    let b = [right - bw, cy - 16.0 * s, bw, 32.0 * s];
-    let (hover, press) = tg.push(b, 4.0 * s, Action::Update);
-    if primary {
-        // WinUI AccentButton.
-        c.rect(b[0], b[1], b[2], b[3], 4.0 * s, t.accent);
-        if hover || press {
-            c.rect(b[0], b[1], b[2], b[3], 4.0 * s, [t.on_accent[0], t.on_accent[1], t.on_accent[2], if press { 0.2 } else { 0.1 }]);
-        }
-    } else {
-        c.rect(b[0], b[1], b[2], b[3], 4.0 * s, t.card_stroke);
-        let inner = [b[0] + s, b[1] + s, b[2] - 2.0 * s, b[3] - 2.0 * s];
-        c.rect(inner[0], inner[1], inner[2], inner[3], 3.0 * s, t.card);
-        if !busy {
-            subtle(c, t, inner, 3.0 * s, (hover, press));
-        }
-    }
-    let text = ellipsize(&fo.regular, 14.0 * s, label, bw - 16.0 * s);
-    let tw = measure(&fo.regular, 14.0 * s, &text);
-    let fg = if primary { t.on_accent } else if busy { t.text2 } else { t.text };
-    c.text(&fo.regular, 14.0 * s, b[0] + (bw - tw) / 2.0, cy + 5.0 * s, &text, fg);
+    // Bottom: app settings in a footer band below a full-width divider, set apart from the
+    // device list like the main view's footer.
+    let fy = list.1[1] + 12.0 * s;
+    c.rect(0.0, fy, w, c.h as f32 - fy, 0.0, t.footer);
+    c.rect(0.0, fy, w, s.max(1.0), 0.0, t.divider);
+    let mut y = fy + 12.0 * s;
+    let r = [x, y, cw, (STARTUP_H - 4.0) * s];
+    let (hover, _) = tg.push(r, 8.0 * s, Action::Startup);
+    card(c, t, s, r, hover);
+    let cy = y + r[3] / 2.0;
+    c.glyph('\u{E7E8}', 16.0 * s, x + 26.0 * s, cy, t.text);
+    let tx = x + cw - 16.0 * s - 40.0 * s;
+    let label = ellipsize(&fo.regular, 14.0 * s, tr.start_with_windows, tx - x - 64.0 * s);
+    c.text(&fo.regular, 14.0 * s, x + 52.0 * s, cy + 5.0 * s, &label, t.text);
+    toggle(c, t, s, tx, cy, m.startup, false);
+    y += STARTUP_H * s;
 
-    let tx = x + 52.0 * s;
-    let max = b[0] - tx - 12.0 * s;
-    let version = tr.version.replace("{}", crate::updater::CURRENT);
-    let status = match m.update {
-        Status::UpToDate => Some((tr.up_to_date.to_string(), t.text2)),
-        Status::Available(r) => Some((tr.update_available.replace("{}", &r.version), t.accent)),
-        Status::Failed => Some((tr.check_failed.to_string(), t.critical)),
-        Status::InstallFailed => Some((tr.update_failed.to_string(), t.critical)),
-        _ => None,
-    };
-    match status {
-        Some((st, col)) => {
-            c.text(&fo.regular, 14.0 * s, tx, cy - 3.0 * s, &ellipsize(&fo.regular, 14.0 * s, &version, max), t.text);
-            c.text(&fo.regular, 12.0 * s, tx, cy + 15.0 * s, &ellipsize(&fo.regular, 12.0 * s, &st, max), col);
-        }
-        None => {
-            c.text(&fo.regular, 14.0 * s, tx, cy + 5.0 * s, &ellipsize(&fo.regular, 14.0 * s, &version, max), t.text);
-        }
+    // Updates: one clickable card like a Windows Settings card. Title = what a click does
+    // (or what was found), subtitle = version and status, trailing icon.
+    use crate::updater::Status;
+    let ah = ABOUT_H * s;
+    let r = [x, y, cw, ah];
+    let busy = matches!(m.update, Status::Checking | Status::Downloading);
+    let (hover, press) = tg.push(r, 8.0 * s, Action::Update);
+    card(c, t, s, r, hover && !busy);
+    if press && !busy {
+        c.rect(x + s, y + s, cw - 2.0 * s, ah - 2.0 * s, 7.0 * s, t.press);
     }
+    let cy = y + ah / 2.0;
+    c.glyph('\u{E946}', 16.0 * s, x + 26.0 * s, cy, t.text);
+    let (title, title_col) = match m.update {
+        Status::Available(r) => (tr.update_available.replace("{}", &r.version), t.accent),
+        Status::Checking => (tr.checking.to_string(), t.text2),
+        Status::Downloading => (tr.downloading.to_string(), t.text2),
+        _ => (tr.check_updates.to_string(), t.text),
+    };
+    let version = tr.version.replace("{}", crate::updater::CURRENT);
+    let (sub, sub_col) = match m.update {
+        Status::UpToDate => (format!("{version} · {}", tr.up_to_date), t.text2),
+        Status::Failed => (format!("{version} · {}", tr.check_failed), t.critical),
+        Status::InstallFailed => (format!("{version} · {}", tr.update_failed), t.critical),
+        Status::Available(_) => (format!("{version} · {}", tr.update), t.text2),
+        _ => (version, t.text2),
+    };
+    // Trailing icon: sync (check), download in an accent circle (update available).
+    let ix = x + cw - 32.0 * s;
+    match m.update {
+        Status::Available(_) => {
+            c.rect(ix - 14.0 * s, cy - 14.0 * s, 28.0 * s, 28.0 * s, 14.0 * s, t.accent);
+            c.glyph('\u{E896}', 14.0 * s, ix, cy, t.on_accent);
+        }
+        _ => c.glyph('\u{E895}', 14.0 * s, ix, cy, if busy { t.text3 } else { t.text2 }),
+    }
+    let tx = x + 52.0 * s;
+    let max = ix - 20.0 * s - tx;
+    c.text(&fo.regular, 14.0 * s, tx, cy - 3.0 * s, &ellipsize(&fo.regular, 14.0 * s, &title, max), title_col);
+    c.text(&fo.regular, 12.0 * s, tx, cy + 15.0 * s, &ellipsize(&fo.regular, 12.0 * s, &sub, max), sub_col);
     list
 }
 

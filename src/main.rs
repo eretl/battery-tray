@@ -1456,6 +1456,53 @@ fn main() {
         }
         return;
     }
+    // Developer aid: draw the flyout views (no window, no acrylic) as raw BGRA files
+    // "<view>_<w>x<h>.bgra" with real readings; used for screenshots and layout checks.
+    if let Some(i) = args.iter().position(|a| a == "--render-flyout") {
+        let dir = args.get(i + 1).cloned().unwrap_or_else(|| ".".into());
+        let scale: f32 = args.get(i + 2).and_then(|v| v.parse().ok()).unwrap_or(1.0);
+        let readings = devices::poll_all(&mut devices::providers(), true);
+        let hist = history::History::load();
+        let estimates: Vec<Option<String>> =
+            readings.iter().map(|r| r.state.and_then(|_| history::estimate_text(&hist, &r.name))).collect();
+        let (_, t) = flyout_theme(&read_theme());
+        let pinned = load_list("Pinned");
+        let hidden = load_list("Hidden");
+        let alerts = load_alert_levels();
+        let status = format!("{}\n{}", i18n::tr().updated.replace("{}", &now_hhmm()), i18n::tr().pin_hint);
+        let visible = readings.iter().filter(|r| !hidden.contains(&r.name)).count();
+        let views = [
+            ("main", ui::View::Main, ui::main_height(visible), updater::Status::Idle),
+            ("settings", ui::View::Settings, ui::settings_height(readings.len()), updater::Status::UpToDate),
+            ("details", ui::View::Details(0), ui::details_height(), updater::Status::Idle),
+        ];
+        for (name, view, h, update) in views {
+            let (w, h) = ((ui::FLYOUT_W * scale).round() as usize, (h * scale).round() as usize);
+            let mut c = ui::Canvas::new(w, h);
+            let samples = readings.first().map_or(&[][..], |r| hist.samples(&r.name));
+            let model = ui::FlyoutModel {
+                view,
+                readings: &readings,
+                status: &status,
+                pinned: &pinned,
+                hidden: &hidden,
+                alert_levels: &alerts,
+                default_alert: DEFAULT_ALERT,
+                startup: startup_enabled(),
+                hover: None,
+                pressed: None,
+                focus: None,
+                scroll: 0.0,
+                estimates: &estimates,
+                history: if matches!(view, ui::View::Details(_)) { samples } else { &[] },
+                now: history::now(),
+                update: &update,
+            };
+            ui::render_flyout(&mut c, scale, &t, false, &model);
+            let _ = std::fs::write(format!("{dir}/{name}_{w}x{h}.bgra"), c.to_bgra_premul());
+        }
+        return;
+    }
     // Developer aid: write the app icon as raw RGBA files (see assets/make-icon.py).
     if let Some(i) = args.iter().position(|a| a == "--render-app-icon") {
         let dir = args.get(i + 1).cloned().unwrap_or_else(|| ".".into());
