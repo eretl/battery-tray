@@ -33,6 +33,8 @@ use windows_sys::core::w;
 
 /// Regular re-read interval; device plug/unplug events trigger an immediate read too.
 const POLL: Duration = Duration::from_secs(15);
+/// How often Bluetooth LE devices are asked for a fresh level (wakes their radio).
+const LIVE_BT_EVERY: Duration = Duration::from_secs(60);
 
 const WM_APP_READINGS: u32 = WM_APP + 1;
 pub const WM_APP_TRAY: u32 = WM_APP + 2;
@@ -84,6 +86,10 @@ struct App {
     pressed: Option<usize>,
     focus: Option<usize>,
     focus_visible: bool,
+    /// Device list scroll offset and its limit (logical px), and its visible band (physical px).
+    scroll: f32,
+    max_scroll: f32,
+    list_band: [f32; 2],
     closed_at: Instant,
     anim: Option<(Instant, i32, i32)>, // start, from y, to y
 }
@@ -408,6 +414,9 @@ fn open_flyout(anchor: RECT, keyboard: bool) {
         set(DWMWA_USE_IMMERSIVE_DARK_MODE as i32, dark as i32);
         set(DWMWA_WINDOW_CORNER_PREFERENCE as i32, DWMWCP_ROUND as i32);
         set(DWMWA_TRANSITIONS_FORCEDISABLED as i32, 1); // we animate ourselves
+        // Fixed border colour (COLORREF), like the shell's flyouts, instead of the
+        // active/inactive window border.
+        set(DWMWA_BORDER_COLOR as i32, if dark { 0x00353535 } else { 0x00D4D4D4 });
         let acrylic = set(DWMWA_SYSTEMBACKDROP_TYPE as i32, DWMSBT_TRANSIENTWINDOW as i32) == 0;
         let m = MARGINS { cxLeftWidth: -1, cxRightWidth: -1, cyTopHeight: -1, cyBottomHeight: -1 };
         DwmExtendFrameIntoClientArea(hwnd, &m);
@@ -431,6 +440,7 @@ fn open_flyout(anchor: RECT, keyboard: bool) {
             a.acrylic = acrylic;
             a.hover = None;
             a.pressed = None;
+            a.scroll = 0.0;
             a.focus = keyboard.then_some(0);
             a.focus_visible = keyboard;
             a.anim = (offset != 0).then(|| (Instant::now(), y + offset, y));
@@ -528,8 +538,13 @@ fn paint_flyout(hwnd: HWND) {
                 hover: a.hover,
                 pressed: a.pressed,
                 focus: if a.focus_visible { a.focus } else { None },
+                scroll: a.scroll,
             };
-            a.targets = ui::render_flyout(&mut c, s, &t, a.acrylic, &model);
+            let out = ui::render_flyout(&mut c, s, &t, a.acrylic, &model);
+            a.targets = out.targets;
+            a.max_scroll = out.max_scroll;
+            a.scroll = a.scroll.clamp(0.0, a.max_scroll);
+            a.list_band = out.list_band;
             if a.focus.is_some_and(|f| f >= a.targets.len()) {
                 a.focus = a.targets.len().checked_sub(1);
             }
@@ -563,10 +578,7 @@ fn paint_flyout(hwnd: HWND) {
 fn target_at(a: &App, lparam: LPARAM) -> Option<usize> {
     let x = (lparam & 0xFFFF) as i16 as f32;
     let y = ((lparam >> 16) & 0xFFFF) as i16 as f32;
-    a.targets.iter().position(|t| {
-        let b = t.rect;
-        x >= b[0] && x < b[0] + b[2] && y >= b[1] && y < b[1] + b[3]
-    })
+    a.targets.iter().position(|t| t.hit(x, y))
 }
 
 /// `visible`: show "Refreshing…" (user-initiated); device events refresh quietly.
@@ -590,6 +602,7 @@ fn perform(hwnd: HWND, action: ui::Action) {
             with_app(|a| {
                 let to_settings = action == OpenSettings;
                 a.view = if to_settings { ui::View::Settings } else { ui::View::Main };
+                a.scroll = 0.0;
                 a.hover = None;
                 a.pressed = None;
                 // Keep keyboard users on a sensible control: back button / gear button.
@@ -637,6 +650,43 @@ fn perform(hwnd: HWND, action: ui::Action) {
     unsafe { InvalidateRect(hwnd, null_mut(), 0) };
 }
 
+/// Scrolls the device list so the keyboard-focused target is fully visible.
+fn scroll_focus_into_view(hwnd: HWND) {
+    let s = unsafe { GetDpiForWindow(hwnd) } as f32 / 96.0;
+    with_app(|a| {
+        let Some(t) = a.focus.and_then(|f| a.targets.get(f)) else { return };
+        if t.clip[0] == f32::MIN {
+            return; // not in the list
+        }
+        let (top, bottom) = (t.rect[1], t.rect[1] + t.rect[3]);
+        let [band_top, band_bottom] = a.list_band;
+        if top < band_top {
+            a.scroll -= (band_top - top) / s;
+        } else if bottom > band_bottom {
+            a.scroll += (bottom - band_bottom) / s;
+        }
+        a.scroll = a.scroll.clamp(0.0, a.max_scroll);
+    });
+}
+
+/// Mouse wheel: scroll the device list by 48 logical px per notch.
+fn wheel(hwnd: HWND, delta: i16) {
+    let changed = with_app(|a| {
+        let old = a.scroll;
+        a.scroll = (a.scroll - delta as f32 / 120.0 * 48.0).clamp(0.0, a.max_scroll);
+        if a.scroll != old {
+            a.hover = None; // targets moved; the next mouse move recomputes hover
+            a.pressed = None;
+            true
+        } else {
+            false
+        }
+    });
+    if changed == Some(true) {
+        unsafe { InvalidateRect(hwnd, null_mut(), 0) };
+    }
+}
+
 /// Keyboard handling for the flyout. Returns true if the key was used.
 fn flyout_key(hwnd: HWND, vk: u16) -> bool {
     let shift = unsafe { GetKeyState(VK_SHIFT as i32) } < 0;
@@ -679,6 +729,7 @@ fn flyout_key(hwnd: HWND, vk: u16) -> bool {
     match what {
         Do::Nothing => false,
         Do::Redraw => {
+            scroll_focus_into_view(hwnd);
             unsafe { InvalidateRect(hwnd, null_mut(), 0) };
             true
         }
@@ -712,8 +763,12 @@ unsafe extern "system" fn flyout_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
                 step_animation(hwnd);
                 return 0;
             }
+            // Always draw the frame as active: otherwise, on losing focus, DWM switches the
+            // border and acrylic to their inactive look for a frame or two before we close.
+            WM_NCACTIVATE => return DefWindowProcW(hwnd, msg, 1, lparam),
             WM_ACTIVATE => {
                 if (wparam & 0xFFFF) as u32 == WA_INACTIVE {
+                    set_cloak(hwnd, true); // vanish now; destroy on the next message
                     PostMessageW(hwnd, WM_CLOSE, 0, 0);
                 }
             }
@@ -749,6 +804,10 @@ unsafe extern "system" fn flyout_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
                 if changed == Some(true) {
                     InvalidateRect(hwnd, null_mut(), 0);
                 }
+            }
+            WM_MOUSEWHEEL => {
+                wheel(hwnd, ((wparam >> 16) & 0xFFFF) as u16 as i16);
+                return 0;
             }
             WM_MOUSELEAVE => {
                 with_app(|a| {
@@ -794,9 +853,10 @@ unsafe extern "system" fn flyout_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
                 with_app(|a| {
                     a.flyout = null_mut();
                     a.anim = None;
-                    a.targets.clear();
+                    a.targets = Vec::new();
                     a.closed_at = Instant::now();
                 });
+                trim_memory();
             }
             _ => {}
         }
@@ -839,6 +899,12 @@ fn check_alerts(a: &mut App) {
 }
 
 // --------------------------------------------------- app message window ---
+
+/// Returns pages the app no longer needs (flyout bitmaps, startup work) to Windows.
+fn trim_memory() {
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
+    unsafe { SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX) };
+}
 
 fn now_hhmm() -> String {
     let mut t = unsafe { std::mem::zeroed() };
@@ -889,11 +955,13 @@ unsafe extern "system" fn app_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                         r.state = Some(State { level: 9, charging: false });
                     }
                 }
+                let first = with_app(|a| !a.have_readings).unwrap_or(false);
                 let flyout = with_app(|a| {
                     a.readings = readings;
                     a.have_readings = true;
                     a.refreshing = false;
                     a.updated = now_hhmm();
+                    a.theme = read_theme(); // fallback in case a theme message was missed
                     update_tray(a);
                     check_alerts(a);
                     a.flyout
@@ -902,6 +970,9 @@ unsafe extern "system" fn app_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     if !f.is_null() {
                         relayout_flyout(f);
                     }
+                }
+                if first {
+                    trim_memory();
                 }
                 return 0;
             }
@@ -942,11 +1013,11 @@ unsafe extern "system" fn app_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 request_refresh(false);
                 return 0;
             }
-            WM_SETTINGCHANGE | WM_DPICHANGED | WM_DISPLAYCHANGE => {
+            WM_SETTINGCHANGE | WM_DPICHANGED | WM_DISPLAYCHANGE | WM_THEMECHANGED | WM_DWMCOLORIZATIONCOLORCHANGED => {
                 SetTimer(hwnd, THEME_TIMER, 300, None); // re-check theme/size soon
             }
             WM_TIMER if wparam == THEME_TIMER => {
-                SetTimer(hwnd, THEME_TIMER, 2000, None);
+                KillTimer(hwnd, THEME_TIMER); // one-shot: theme changes arrive as messages
                 let th = read_theme();
                 let flyout = with_app(|a| {
                     let changed = th != a.theme;
@@ -1029,7 +1100,7 @@ fn main() {
         return;
     }
     if args.iter().any(|a| a == "--print") {
-        for r in devices::poll_all() {
+        for r in devices::poll_all(true) {
             println!("{}", describe(&r));
         }
         return;
@@ -1073,7 +1144,6 @@ fn main() {
             null_mut(), null_mut(), hinst, null_mut(),
         );
         MSG_HWND.store(hwnd as isize, Ordering::SeqCst);
-        SetTimer(hwnd, THEME_TIMER, 2000, None);
         register_device_notifications(hwnd);
         hwnd
     };
@@ -1081,14 +1151,24 @@ fn main() {
 
     // Worker thread polls devices.
     let (refresh_tx, refresh_rx) = mpsc::channel::<()>();
-    std::thread::spawn(move || loop {
-        let readings = Box::new(devices::poll_all());
-        post(WM_APP_READINGS, 0, Box::into_raw(readings) as isize);
-        match refresh_rx.recv_timeout(POLL) {
-            Ok(()) | Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => return,
+    // Bluetooth LE devices are asked over the air at most once a minute, or right after a
+    // device event / manual refresh; regular polls reuse that value.
+    std::thread::spawn(move || {
+        let mut live = true;
+        let mut last_live = Instant::now();
+        loop {
+            if live {
+                last_live = Instant::now();
+            }
+            let readings = Box::new(devices::poll_all(live));
+            post(WM_APP_READINGS, 0, Box::into_raw(readings) as isize);
+            live = match refresh_rx.recv_timeout(POLL) {
+                Ok(()) => true,
+                Err(RecvTimeoutError::Timeout) => last_live.elapsed() >= LIVE_BT_EVERY,
+                Err(RecvTimeoutError::Disconnected) => return,
+            };
+            while refresh_rx.try_recv().is_ok() {}
         }
-        while refresh_rx.try_recv().is_ok() {}
     });
 
     APP.with(|a| {
@@ -1115,6 +1195,9 @@ fn main() {
             pressed: None,
             focus: None,
             focus_visible: false,
+            scroll: 0.0,
+            max_scroll: 0.0,
+            list_band: [0.0; 2],
             closed_at: Instant::now() - Duration::from_secs(10),
             anim: None,
         })

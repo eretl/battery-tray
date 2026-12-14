@@ -47,20 +47,33 @@ pub struct Reading {
 
 // ------------------------------------------------------------------ HID ---
 
-fn open(api: &HidApi, vid: u16, pid: u16, iface: i32, page: u16, usage: u16) -> Option<hidapi::HidDevice> {
-    api.device_list()
-        .find(|d| {
-            d.vendor_id() == vid
-                && d.product_id() == pid
-                && d.interface_number() == iface
-                && d.usage_page() == page
-                && d.usage() == usage
-        })
-        .and_then(|d| d.open_device(api).ok())
+/// Device paths found by earlier enumerations, keyed by (vid, pid, interface).
+/// Opening a known path directly is far cheaper than enumerating HID devices.
+static PATHS: std::sync::Mutex<Vec<((u16, u16, i32), std::ffi::CString)>> = std::sync::Mutex::new(Vec::new());
+
+fn open(api: &mut HidApi, vid: u16, pid: u16, iface: i32, page: u16, usage: u16) -> Option<hidapi::HidDevice> {
+    let key = (vid, pid, iface);
+    let cached = PATHS.lock().ok()?.iter().find(|(k, _)| *k == key).map(|(_, p)| p.clone());
+    if let Some(dev) = cached.and_then(|p| api.open_path(&p).ok()) {
+        return Some(dev);
+    }
+    // Not known or gone: enumerate just this VID/PID.
+    api.reset_devices().ok()?;
+    api.add_devices(vid, pid).ok()?;
+    let info = api.device_list().find(|d| d.interface_number() == iface && d.usage_page() == page && d.usage() == usage)?;
+    let path = info.path().to_owned();
+    let dev = info.open_device(api).ok();
+    if let Ok(mut paths) = PATHS.lock() {
+        paths.retain(|(k, _)| *k != key);
+        if dev.is_some() {
+            paths.push((key, path));
+        }
+    }
+    dev
 }
 
 /// Logitech HID++ 2.0, feature 0x1000 (Battery Level Status), device index 1.
-fn read_g305(api: &HidApi) -> Option<State> {
+fn read_g305(api: &mut HidApi) -> Option<State> {
     let dev = open(api, 0x046D, 0xC53F, 2, 0xFF00, 0x02)?;
     let request = |feat: u8, func: u8, params: &[u8]| -> Option<[u8; 20]> {
         let mut msg = [0u8; 20];
@@ -87,7 +100,7 @@ fn read_g305(api: &HidApi) -> Option<State> {
 
 /// SteelSeries Arctis Nova 7X Gen 2 dongle: command 0xB0 on the 0xFFC0 interface.
 /// Reply: [0xB0, ?, battery %, status (0 = headset off, 1 = charging), ...]
-fn read_arctis(api: &HidApi) -> Option<State> {
+fn read_arctis(api: &mut HidApi) -> Option<State> {
     let dev = open(api, 0x1038, 0x229E, 3, 0xFFC0, 0x01)?;
     let mut msg = [0u8; 64];
     msg[1] = 0xB0;
@@ -249,9 +262,18 @@ fn gatt_battery_levels() -> std::collections::HashMap<u32, u8> {
     out
 }
 
-fn read_bluetooth() -> Vec<Reading> {
+/// Last live GATT levels, reused between live reads.
+static GATT_CACHE: std::sync::Mutex<Option<std::collections::HashMap<u32, u8>>> = std::sync::Mutex::new(None);
+
+fn read_bluetooth(live_bt: bool) -> Vec<Reading> {
     let mut out = Vec::new();
-    let live = gatt_battery_levels();
+    let live = {
+        let mut cache = GATT_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if live_bt || cache.is_none() {
+            *cache = Some(gatt_battery_levels());
+        }
+        cache.clone().unwrap_or_default()
+    };
     unsafe {
         let set = SetupDiGetClassDevsW(&GUID_DEVCLASS_BLUETOOTH, std::ptr::null(), std::ptr::null_mut(), DIGCF_PRESENT);
         if set.is_null() || set as isize == -1 {
@@ -307,14 +329,20 @@ fn read_bluetooth() -> Vec<Reading> {
     out
 }
 
-pub fn poll_all() -> Vec<Reading> {
-    let api = HidApi::new().ok();
-    let hid = |f: fn(&HidApi) -> Option<State>| api.as_ref().and_then(f);
+/// Reads every device. `live_bt`: ask Bluetooth LE devices for a fresh level over the air
+/// (wakes their radio); otherwise reuse the last live value.
+pub fn poll_all(live_bt: bool) -> Vec<Reading> {
+    // Devices are opened by cached path or a VID/PID-filtered enumeration (see `open`),
+    // so skip hidapi's enumeration of every HID device on startup.
+    static DISCOVERY_OFF: std::sync::Once = std::sync::Once::new();
+    DISCOVERY_OFF.call_once(HidApi::disable_device_discovery);
+    let mut api = HidApi::new().ok();
+    let mut hid = |f: fn(&mut HidApi) -> Option<State>| api.as_mut().and_then(f);
     let mut v = vec![
         Reading { kind: Kind::Mouse, name: "Logitech G305".into(), state: hid(read_g305) },
         Reading { kind: Kind::Headset, name: "Arctis Nova 7X Gen 2".into(), state: hid(read_arctis) },
     ];
-    v.extend(read_bluetooth());
+    v.extend(read_bluetooth(live_bt));
     v
 }
 

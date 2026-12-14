@@ -3,7 +3,10 @@
 
 use std::sync::OnceLock;
 
-use ab_glyph::{point, Font, FontVec, PxScale, ScaleFont, VariableFont, GlyphId};
+use ab_glyph::{point, Font, FontRef, PxScale, ScaleFont, VariableFont, GlyphId};
+
+/// Fonts borrow memory-mapped font files (see `map_font`).
+pub type FontVec = FontRef<'static>;
 
 use crate::{Kind, Reading, State};
 
@@ -27,20 +30,49 @@ pub struct Fonts {
     pub icons: Option<FontVec>,
 }
 
+/// Maps a file from C:\\Windows\\Fonts read-only into memory for the life of the process.
+/// Mapped pages are shared with other processes and only loaded when touched, so a font
+/// costs far less memory than reading the whole file into the heap.
+fn map_font(name: &str) -> Option<&'static [u8]> {
+    use windows_sys::Win32::Foundation::{CloseHandle, GENERIC_READ, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Storage::FileSystem::*;
+    use windows_sys::Win32::System::Memory::*;
+    let path: Vec<u16> = format!("C:\\Windows\\Fonts\\{name}").encode_utf16().chain([0]).collect();
+    unsafe {
+        let file = CreateFileW(path.as_ptr(), GENERIC_READ, FILE_SHARE_READ, std::ptr::null(), OPEN_EXISTING, 0, std::ptr::null_mut());
+        if file == INVALID_HANDLE_VALUE {
+            return None;
+        }
+        let mut size = 0i64;
+        let ok = GetFileSizeEx(file, &mut size) != 0 && size > 0;
+        let map = if ok { CreateFileMappingW(file, std::ptr::null(), PAGE_READONLY, 0, 0, std::ptr::null()) } else { std::ptr::null_mut() };
+        CloseHandle(file);
+        if map.is_null() {
+            return None;
+        }
+        let view = MapViewOfFile(map, FILE_MAP_READ, 0, 0, 0);
+        CloseHandle(map); // the view keeps the mapping alive
+        if view.Value.is_null() {
+            return None;
+        }
+        Some(std::slice::from_raw_parts(view.Value as *const u8, size as usize))
+    }
+}
+
 pub fn fonts() -> &'static Fonts {
     static F: OnceLock<Fonts> = OnceLock::new();
     F.get_or_init(|| {
-        let load = |names: &[&str]| {
-            names.iter().find_map(|n| {
-                let data = std::fs::read(format!("C:\\Windows\\Fonts\\{n}")).ok()?;
-                FontVec::try_from_vec(data).ok()
-            })
-        };
+        let load = |names: &[&str]| names.iter().find_map(|n| FontRef::try_from_slice(map_font(n)?).ok());
+        // Regular and semibold share one mapping of the variable font.
         let mut regular = load(&["SegUIVar.ttf", "segoeui.ttf", "arial.ttf"]).expect("no UI font found");
-        regular.set_variation(b"wght", 400.0);
+        let mut semibold = if regular.set_variation(b"wght", 400.0) {
+            let mut sb = regular.clone();
+            sb.set_variation(b"wght", 600.0);
+            sb
+        } else {
+            load(&["seguisb.ttf", "arialbd.ttf"]).unwrap_or_else(|| regular.clone())
+        };
         regular.set_variation(b"opsz", 10.5);
-        let mut semibold = load(&["SegUIVar.ttf", "seguisb.ttf", "arialbd.ttf"]).expect("no UI font found");
-        semibold.set_variation(b"wght", 600.0);
         semibold.set_variation(b"opsz", 10.5);
         let icons = load(&["SegoeIcons.ttf", "segmdl2.ttf"]);
         Fonts { regular, semibold, icons }
@@ -56,8 +88,7 @@ fn scale_for(f: &FontVec, size: f32) -> PxScale {
 fn cjk_font() -> Option<&'static FontVec> {
     static F: OnceLock<Option<FontVec>> = OnceLock::new();
     F.get_or_init(|| {
-        let data = std::fs::read("C:\\Windows\\Fonts\\msyh.ttc").ok()?;
-        FontVec::try_from_vec_and_index(data, 0).ok()
+        FontRef::try_from_slice_and_index(map_font("msyh.ttc")?, 0).ok()
     })
     .as_ref()
 }
@@ -123,6 +154,27 @@ pub struct Canvas {
 impl Canvas {
     pub fn new(w: usize, h: usize) -> Self {
         Canvas { w, h, px: vec![[0.0; 4]; w * h] }
+    }
+
+    /// Draws rows `sy..sy + h` of `src` (same width) over this canvas at row `dy`.
+    pub fn composite(&mut self, src: &Canvas, sy: i32, dy: i32, h: i32) {
+        for row in 0..h {
+            let (s_y, d_y) = (sy + row, dy + row);
+            if s_y < 0 || d_y < 0 || s_y >= src.h as i32 || d_y >= self.h as i32 {
+                continue;
+            }
+            let w = self.w.min(src.w);
+            let (so, d_o) = (s_y as usize * src.w, d_y as usize * self.w);
+            for x in 0..w {
+                let sp = src.px[so + x];
+                if sp[3] <= 0.0 {
+                    continue;
+                }
+                let dp = &mut self.px[d_o + x];
+                let k = 1.0 - sp[3];
+                *dp = [sp[0] + dp[0] * k, sp[1] + dp[1] * k, sp[2] + dp[2] * k, sp[3] + dp[3] * k];
+            }
+        }
     }
 
     fn blend(&mut self, x: i32, y: i32, c: Rgba, cov: f32) {
@@ -577,16 +629,28 @@ const STARTUP_H: f32 = 52.0;
 const SUBHEAD_H: f32 = 36.0;
 const DEVICE_H: f32 = 84.0;
 
+/// Devices shown before a list scrolls. `BATTERY_TRAY_MAX_ROWS` overrides it (testing).
+pub fn max_rows() -> usize {
+    static N: OnceLock<usize> = OnceLock::new();
+    *N.get_or_init(|| {
+        std::env::var("BATTERY_TRAY_MAX_ROWS").ok().and_then(|v| v.parse().ok()).filter(|&n| n >= 1).unwrap_or(3)
+    })
+}
+
+/// Height of a list of `n` items of `item` height, separated by ROW_GAP.
+fn list_h(n: usize, item: f32) -> f32 {
+    let n = n as f32;
+    n * item + (n - 1.0).max(0.0) * ROW_GAP
+}
+
 /// Logical height of the main view with `rows` visible devices.
 pub fn main_height(rows: usize) -> f32 {
-    let rows = rows.max(1) as f32;
-    HEADER_H + rows * ROW_H + (rows - 1.0) * ROW_GAP + 12.0 + FOOTER_H
+    HEADER_H + list_h(rows.clamp(1, max_rows()), ROW_H) + 12.0 + FOOTER_H
 }
 
 /// Logical height of the settings view listing `devices` devices.
 pub fn settings_height(devices: usize) -> f32 {
-    let d = devices as f32;
-    HEADER_H + STARTUP_H + SUBHEAD_H + d * DEVICE_H + (d - 1.0).max(0.0) * ROW_GAP + 12.0
+    HEADER_H + STARTUP_H + SUBHEAD_H + list_h(devices.min(max_rows()), DEVICE_H) + 12.0
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -616,6 +680,16 @@ pub struct Target {
     pub rect: [f32; 4],
     pub radius: f32,
     pub action: Action,
+    /// Visible vertical band (top, bottom) for targets inside a scrolling list.
+    pub clip: [f32; 2],
+}
+
+impl Target {
+    /// Whether (x, y) hits the visible part of the target.
+    pub fn hit(&self, x: f32, y: f32) -> bool {
+        let b = self.rect;
+        x >= b[0] && x < b[0] + b[2] && y >= b[1].max(self.clip[0]) && y < (b[1] + b[3]).min(self.clip[1])
+    }
 }
 
 pub struct FlyoutModel<'a> {
@@ -632,6 +706,16 @@ pub struct FlyoutModel<'a> {
     pub pressed: Option<usize>,
     /// Keyboard focus, only when it should be drawn.
     pub focus: Option<usize>,
+    /// Scroll offset of the device list, logical px.
+    pub scroll: f32,
+}
+
+pub struct FlyoutOut {
+    pub targets: Vec<Target>,
+    /// Largest useful scroll offset of the device list, logical px (0 = no scrolling).
+    pub max_scroll: f32,
+    /// The list's visible band (top, bottom) in physical px.
+    pub list_band: [f32; 2],
 }
 
 /// Collects targets in paint order and tells the caller whether each is hovered/pressed.
@@ -639,15 +723,60 @@ struct Targets<'a> {
     list: Vec<Target>,
     hover: Option<usize>,
     pressed: Option<usize>,
+    /// While drawing a scrolled list: (offset added to y, visible band).
+    scrolled: Option<(f32, [f32; 2])>,
     _m: std::marker::PhantomData<&'a ()>,
 }
 
 impl Targets<'_> {
-    fn push(&mut self, rect: [f32; 4], radius: f32, action: Action) -> (bool, bool) {
+    /// Registers a target drawn at `rect` (list-canvas coordinates inside a list).
+    fn push(&mut self, mut rect: [f32; 4], radius: f32, action: Action) -> (bool, bool) {
+        let mut clip = [f32::MIN, f32::MAX];
+        if let Some((dy, band)) = self.scrolled {
+            rect[1] += dy;
+            clip = band;
+        }
         let i = self.list.len();
-        self.list.push(Target { rect, radius, action });
+        self.list.push(Target { rect, radius, action, clip });
         (self.hover == Some(i), self.pressed == Some(i))
     }
+}
+
+/// Draws a list of `n` items through a scrolling viewport at `y0` on `c`: `item(i, canvas,
+/// y, targets)` draws item `i` at `y` of a full-height list canvas. Returns the max scroll.
+fn scroll_list(
+    c: &mut Canvas,
+    s: f32,
+    t: &Theme,
+    tg: &mut Targets,
+    y0: f32,
+    n: usize,
+    item_h: f32,
+    scroll: f32,
+    mut item: impl FnMut(usize, &mut Canvas, f32, &mut Targets),
+) -> (f32, [f32; 2]) {
+    let full = list_h(n, item_h);
+    let view = list_h(n.min(max_rows()), item_h);
+    let max_scroll = (full - view).max(0.0);
+    let off = (scroll.clamp(0.0, max_scroll) * s).round();
+    let band = [y0, y0 + view * s];
+    let mut lc = Canvas::new(c.w, (full * s).ceil().max(1.0) as usize);
+    tg.scrolled = Some((y0 - off, band));
+    let mut y = 0.0;
+    for i in 0..n {
+        item(i, &mut lc, y, tg);
+        y += (item_h + ROW_GAP) * s;
+    }
+    tg.scrolled = None;
+    c.composite(&lc, off as i32, y0 as i32, (band[1] - band[0]).ceil() as i32);
+    if max_scroll > 0.0 {
+        // Thin WinUI-style scroll indicator at the right edge.
+        let track = band[1] - band[0];
+        let thumb = (track * view / full).max(16.0 * s);
+        let ty = band[0] + (track - thumb) * (off / (max_scroll * s));
+        c.rect(c.w as f32 - 6.0 * s, ty, 2.0 * s, thumb, s, t.text3);
+    }
+    (max_scroll, band)
 }
 
 /// Subtle hover/press fill for buttons (WinUI SubtleFillColor).
@@ -687,27 +816,27 @@ fn toggle(c: &mut Canvas, t: &Theme, s: f32, x: f32, cy: f32, on: bool, hover: b
 }
 
 /// Renders the flyout; returns its clickable targets in paint (= Tab) order.
-pub fn render_flyout(c: &mut Canvas, s: f32, t: &Theme, acrylic: bool, m: &FlyoutModel) -> Vec<Target> {
+pub fn render_flyout(c: &mut Canvas, s: f32, t: &Theme, acrylic: bool, m: &FlyoutModel) -> FlyoutOut {
     if !acrylic {
         c.fill(t.fallback_bg);
     } else if t.tint[3] > 0.0 {
         c.fill(t.tint);
     }
-    let mut tg = Targets { list: Vec::new(), hover: m.hover, pressed: m.pressed, _m: std::marker::PhantomData };
-    match m.view {
+    let mut tg = Targets { list: Vec::new(), hover: m.hover, pressed: m.pressed, scrolled: None, _m: std::marker::PhantomData };
+    let (max_scroll, list_band) = match m.view {
         View::Main => render_main(c, s, t, m, &mut tg),
         View::Settings => render_settings(c, s, t, m, &mut tg),
-    }
+    };
     // WinUI focus visual: 2 px outer + 1 px inner stroke around the control.
     if let Some(f) = m.focus.and_then(|i| tg.list.get(i)) {
         let ([x, y, w, h], r, g) = (f.rect, f.radius, 2.0 * s);
         c.ring(x - g, y - g, w + 2.0 * g, h + 2.0 * g, r + g, 2.0 * s, t.focus_outer);
         c.ring(x, y, w, h, r, s, t.focus_inner);
     }
-    tg.list
+    FlyoutOut { targets: tg.list, max_scroll, list_band }
 }
 
-fn render_main(c: &mut Canvas, s: f32, t: &Theme, m: &FlyoutModel, tg: &mut Targets) {
+fn render_main(c: &mut Canvas, s: f32, t: &Theme, m: &FlyoutModel, tg: &mut Targets) -> (f32, [f32; 2]) {
     let fo = fonts();
     let tr = crate::i18n::tr();
     let w = c.w as f32;
@@ -715,70 +844,72 @@ fn render_main(c: &mut Canvas, s: f32, t: &Theme, m: &FlyoutModel, tg: &mut Targ
 
     c.text(&fo.semibold, 14.0 * s, 16.0 * s, 32.0 * s, tr.battery, t.text);
 
-    let mut y = HEADER_H * s;
+    let y0 = HEADER_H * s;
     let x = 12.0 * s;
     let cw = w - 24.0 * s;
     let visible: Vec<usize> = (0..m.readings.len()).filter(|&i| !m.hidden.contains(&m.readings[i].name)).collect();
+    let mut scroll = (0.0, [y0, y0]);
     if visible.is_empty() {
-        card(c, t, s, [x, y, cw, ROW_H * s], false);
+        card(c, t, s, [x, y0, cw, ROW_H * s], false);
         let msg = if m.readings.is_empty() { tr.reading } else { tr.no_devices };
-        c.text(&fo.regular, 14.0 * s, x + 16.0 * s, y + 40.0 * s, msg, t.text2);
-    }
-    for i in visible {
-        let r = &m.readings[i];
-        let rh = ROW_H * s;
-        let (hovered, _) = tg.push([x, y, cw, rh], 8.0 * s, Action::Pin(i));
-        card(c, t, s, [x, y, cw, rh], hovered);
+        c.text(&fo.regular, 14.0 * s, x + 16.0 * s, y0 + 40.0 * s, msg, t.text2);
+    } else {
+        scroll = scroll_list(c, s, t, tg, y0, visible.len(), ROW_H, m.scroll, |k, c, y, tg| {
+            let i = visible[k];
+            let r = &m.readings[i];
+            let rh = ROW_H * s;
+            let (hovered, _) = tg.push([x, y, cw, rh], 8.0 * s, Action::Pin(i));
+            card(c, t, s, [x, y, cw, rh], hovered);
 
-        let online = r.state.is_some();
-        c.glyph(kind_glyph(r.kind), 20.0 * s, x + 28.0 * s, y + 30.0 * s, if online { t.text } else { t.text3 });
+            let online = r.state.is_some();
+            c.glyph(kind_glyph(r.kind), 20.0 * s, x + 28.0 * s, y + 30.0 * s, if online { t.text } else { t.text3 });
 
-        let tx = x + 56.0 * s;
-        let right = x + cw - 16.0 * s;
-        let name = ellipsize(&fo.regular, 14.0 * s, &r.name, right - tx - 64.0 * s);
-        c.text(&fo.regular, 14.0 * s, tx, y + 27.0 * s, &name, if online { t.text } else { t.text2 });
+            let tx = x + 56.0 * s;
+            let right = x + cw - 16.0 * s;
+            let name = ellipsize(&fo.regular, 14.0 * s, &r.name, right - tx - 64.0 * s);
+            c.text(&fo.regular, 14.0 * s, tx, y + 27.0 * s, &name, if online { t.text } else { t.text2 });
 
-        let pinned = m.pinned.iter().any(|p| *p == r.name);
-        let pct_w = match r.state {
-            Some(st) => measure(&fo.semibold, 14.0 * s, &format!("{}%", st.level)),
-            None => measure(&fo.regular, 14.0 * s, "—"),
-        };
-        if pinned {
-            c.glyph('\u{E842}', 14.0 * s, right - pct_w - 14.0 * s, y + 22.0 * s, t.accent);
-        } else if hovered {
-            c.glyph('\u{E718}', 14.0 * s, right - pct_w - 14.0 * s, y + 22.0 * s, t.text3);
-        }
+            let pinned = m.pinned.iter().any(|p| *p == r.name);
+            let pct_w = match r.state {
+                Some(st) => measure(&fo.semibold, 14.0 * s, &format!("{}%", st.level)),
+                None => measure(&fo.regular, 14.0 * s, "—"),
+            };
+            if pinned {
+                c.glyph('\u{E842}', 14.0 * s, right - pct_w - 14.0 * s, y + 22.0 * s, t.accent);
+            } else if hovered {
+                c.glyph('\u{E718}', 14.0 * s, right - pct_w - 14.0 * s, y + 22.0 * s, t.text3);
+            }
 
-        match r.state {
-            Some(st) => {
-                c.text_right(&fo.semibold, 14.0 * s, right, y + 27.0 * s, &format!("{}%", st.level), t.text);
-                let mut sx = tx;
-                if st.charging {
-                    c.bolt(sx, y + 35.0 * s, 7.0 * s, 11.0 * s, t.accent, 0.0);
-                    sx += 12.0 * s;
+            match r.state {
+                Some(st) => {
+                    c.text_right(&fo.semibold, 14.0 * s, right, y + 27.0 * s, &format!("{}%", st.level), t.text);
+                    let mut sx = tx;
+                    if st.charging {
+                        c.bolt(sx, y + 35.0 * s, 7.0 * s, 11.0 * s, t.accent, 0.0);
+                        sx += 12.0 * s;
+                    }
+                    let label = if st.charging {
+                        tr.charging
+                    } else if st.level <= 20 {
+                        tr.low
+                    } else {
+                        tr.on_battery
+                    };
+                    c.text(&fo.regular, 12.0 * s, sx, y + 45.0 * s, label, t.text2);
+
+                    // WinUI ProgressBar: 1 px track, 3 px rounded indicator.
+                    let by = y + 56.0 * s;
+                    let bw = right - tx;
+                    c.rect(tx, by + s, bw, s, 0.5 * s, t.track);
+                    let fw = (bw * st.level as f32 / 100.0).max(3.0 * s);
+                    c.rect(tx, by, fw, 3.0 * s, 1.5 * s, level_color(t, &st));
                 }
-                let label = if st.charging {
-                    tr.charging
-                } else if st.level <= 20 {
-                    tr.low
-                } else {
-                    tr.on_battery
-                };
-                c.text(&fo.regular, 12.0 * s, sx, y + 45.0 * s, label, t.text2);
-
-                // WinUI ProgressBar: 1 px track, 3 px rounded indicator.
-                let by = y + 56.0 * s;
-                let bw = right - tx;
-                c.rect(tx, by + s, bw, s, 0.5 * s, t.track);
-                let fw = (bw * st.level as f32 / 100.0).max(3.0 * s);
-                c.rect(tx, by, fw, 3.0 * s, 1.5 * s, level_color(t, &st));
+                None => {
+                    c.text_right(&fo.regular, 14.0 * s, right, y + 27.0 * s, "—", t.text3);
+                    c.text(&fo.regular, 12.0 * s, tx, y + 45.0 * s, tr.not_connected, t.text3);
+                }
             }
-            None => {
-                c.text_right(&fo.regular, 14.0 * s, right, y + 27.0 * s, "—", t.text3);
-                c.text(&fo.regular, 12.0 * s, tx, y + 45.0 * s, tr.not_connected, t.text3);
-            }
-        }
-        y += rh + ROW_GAP * s;
+        });
     }
 
     // Footer: status text, then settings and refresh buttons.
@@ -809,9 +940,10 @@ fn render_main(c: &mut Canvas, s: f32, t: &Theme, m: &FlyoutModel, tg: &mut Targ
     let st = tg.push(refresh, 4.0 * s, Action::Refresh);
     subtle(c, t, refresh, 4.0 * s, st);
     c.glyph('\u{E72C}', 16.0 * s, refresh[0] + bs / 2.0, refresh[1] + bs / 2.0, t.text);
+    scroll
 }
 
-fn render_settings(c: &mut Canvas, s: f32, t: &Theme, m: &FlyoutModel, tg: &mut Targets) {
+fn render_settings(c: &mut Canvas, s: f32, t: &Theme, m: &FlyoutModel, tg: &mut Targets) -> (f32, [f32; 2]) {
     let fo = fonts();
     let tr = crate::i18n::tr();
     let w = c.w as f32;
@@ -842,7 +974,8 @@ fn render_settings(c: &mut Canvas, s: f32, t: &Theme, m: &FlyoutModel, tg: &mut 
     // Devices
     c.text(&fo.semibold, 14.0 * s, x + 4.0 * s, y + 24.0 * s, tr.devices, t.text);
     y += SUBHEAD_H * s;
-    for (i, r) in m.readings.iter().enumerate() {
+    scroll_list(c, s, t, tg, y, m.readings.len(), DEVICE_H, m.scroll, |i, c, y, tg| {
+        let r = &m.readings[i];
         let dh = DEVICE_H * s;
         card(c, t, s, [x, y, cw, dh], false);
         let online = r.state.is_some();
@@ -867,6 +1000,5 @@ fn render_settings(c: &mut Canvas, s: f32, t: &Theme, m: &FlyoutModel, tg: &mut 
             let label = ellipsize(&fo.regular, 12.0 * s, label, area[0] + area[2] - lx - 4.0 * s);
             c.text(&fo.regular, 12.0 * s, lx, cy + 4.5 * s, &label, t.text);
         }
-        y += dh + ROW_GAP * s;
-    }
+    })
 }
