@@ -3,7 +3,7 @@
 //!
 //! Tray: one Windows 11-style icon per pinned, connected device (or one showing the
 //! lowest battery). Left-click: WinUI-style flyout. Right-click: Refresh / Quit.
-#![windows_subsystem = "windows"]
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod devices;
 mod i18n;
@@ -46,6 +46,8 @@ const CMD_REFRESH: u32 = 1;
 const CMD_QUIT: u32 = 2;
 
 static MSG_HWND: AtomicIsize = AtomicIsize::new(0);
+/// `--test-alert`: pretend the first device is at 9 % in the first readings.
+static TEST_ALERT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn post(msg: u32, wparam: usize, lparam: isize) {
     let h = MSG_HWND.load(Ordering::SeqCst) as HWND;
@@ -66,16 +68,20 @@ struct App {
     refreshing: bool,
     refresh_tx: Sender<()>,
     pinned: Vec<String>,
+    hidden: Vec<String>,
+    no_alerts: Vec<String>,
+    startup: bool,
+    /// Lowest alert threshold already notified per device (reset when charging/recovered).
+    alerted: std::collections::HashMap<String, u8>,
     theme: SysTheme,
     // flyout
     flyout: HWND,
     acrylic: bool,
-    hover: bool,
-    pressed: bool,
-    refresh_btn: [f32; 4],
-    row_rects: Vec<[f32; 4]>,
-    hover_row: Option<usize>,
-    /// Keyboard focus: row index, or `readings.len()` for the refresh button.
+    view: ui::View,
+    /// Clickable elements from the last paint; hover/pressed/focus index into it.
+    targets: Vec<ui::Target>,
+    hover: Option<usize>,
+    pressed: Option<usize>,
     focus: Option<usize>,
     focus_visible: bool,
     closed_at: Instant,
@@ -160,11 +166,12 @@ fn read_theme() -> SysTheme {
 
 const SETTINGS_KEY: *const u16 = w!("Software\\BatteryTray");
 
-fn load_pinned() -> Vec<String> {
+fn load_list(value: &str) -> Vec<String> {
+    let value: Vec<u16> = value.encode_utf16().chain([0]).collect();
     let mut buf = [0u16; 4096];
     let mut size = (buf.len() * 2) as u32;
     let r = unsafe {
-        RegGetValueW(HKEY_CURRENT_USER, SETTINGS_KEY, w!("Pinned"), RRF_RT_REG_SZ, null_mut(), buf.as_mut_ptr() as _, &mut size)
+        RegGetValueW(HKEY_CURRENT_USER, SETTINGS_KEY, value.as_ptr(), RRF_RT_REG_SZ, null_mut(), buf.as_mut_ptr() as _, &mut size)
     };
     if r != 0 {
         return Vec::new();
@@ -173,16 +180,45 @@ fn load_pinned() -> Vec<String> {
     String::from_utf16_lossy(&buf[..len]).split('\n').filter(|s| !s.is_empty()).map(String::from).collect()
 }
 
-fn save_pinned(names: &[String]) {
+fn save_list(value: &str, names: &[String]) {
+    let value: Vec<u16> = value.encode_utf16().chain([0]).collect();
     let v: Vec<u16> = names.join("\n").encode_utf16().chain([0]).collect();
     unsafe {
-        RegSetKeyValueW(HKEY_CURRENT_USER, SETTINGS_KEY, w!("Pinned"), REG_SZ, v.as_ptr() as _, (v.len() * 2) as u32);
+        RegSetKeyValueW(HKEY_CURRENT_USER, SETTINGS_KEY, value.as_ptr(), REG_SZ, v.as_ptr() as _, (v.len() * 2) as u32);
+    }
+}
+
+const RUN_KEY: *const u16 = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
+
+fn startup_enabled() -> bool {
+    let mut size = 0u32;
+    unsafe { RegGetValueW(HKEY_CURRENT_USER, RUN_KEY, w!("BatteryTray"), RRF_RT_REG_SZ, null_mut(), null_mut(), &mut size) == 0 }
+}
+
+/// Adds/removes the HKCU Run entry pointing at this exe.
+fn set_startup(on: bool) {
+    unsafe {
+        if on {
+            let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default();
+            let v: Vec<u16> = format!("\"{exe}\"").encode_utf16().chain([0]).collect();
+            RegSetKeyValueW(HKEY_CURRENT_USER, RUN_KEY, w!("BatteryTray"), REG_SZ, v.as_ptr() as _, (v.len() * 2) as u32);
+        } else {
+            RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN_KEY, w!("BatteryTray"));
+        }
+    }
+}
+
+fn toggle_name(list: &mut Vec<String>, name: &str) {
+    if let Some(i) = list.iter().position(|p| p == name) {
+        list.remove(i);
+    } else {
+        list.push(name.to_string());
     }
 }
 
 /// Lowest battery among connected devices (used when nothing is pinned).
 fn lowest(app: &App) -> Option<&Reading> {
-    app.readings.iter().filter(|r| r.state.is_some()).min_by_key(|r| r.state.map(|s| s.level))
+    app.readings.iter().filter(|r| r.state.is_some() && !app.hidden.contains(&r.name)).min_by_key(|r| r.state.map(|s| s.level))
 }
 
 // ------------------------------------------------------------ tray icon ---
@@ -265,7 +301,7 @@ fn update_tray(app: &mut App) {
     let mut wanted: Vec<String> = app
         .pinned
         .iter()
-        .filter(|p| app.readings.iter().any(|r| &r.name == *p && r.state.is_some()))
+        .filter(|p| !app.hidden.contains(p) && app.readings.iter().any(|r| &r.name == *p && r.state.is_some()))
         .cloned()
         .collect();
     if wanted.is_empty() {
@@ -300,7 +336,12 @@ fn update_tray(app: &mut App) {
             // Shown device first, then the other connected ones.
             let first = dev.as_ref().map(|r| r.name.clone());
             let mut lines: Vec<String> = dev.iter().map(describe).collect();
-            lines.extend(app.readings.iter().filter(|r| r.state.is_some() && Some(&r.name) != first.as_ref()).map(describe));
+            lines.extend(
+                app.readings
+                    .iter()
+                    .filter(|r| r.state.is_some() && !app.hidden.contains(&r.name) && Some(&r.name) != first.as_ref())
+                    .map(describe),
+            );
             if lines.is_empty() { i18n::tr().no_devices.into() } else { lines.join("\n") }
         } else {
             dev.as_ref().map(describe).unwrap_or_default()
@@ -312,9 +353,14 @@ fn update_tray(app: &mut App) {
 
 // --------------------------------------------------------------- flyout ---
 
-fn flyout_size(rows: usize, dpi: u32) -> (i32, i32) {
+/// Flyout size in physical px for the current view.
+fn flyout_size(a: &App, dpi: u32) -> (i32, i32) {
     let s = dpi as f32 / 96.0;
-    ((ui::FLYOUT_W * s).round() as i32, (ui::flyout_height(rows) * s).round() as i32)
+    let h = match a.view {
+        ui::View::Main => ui::main_height(a.readings.iter().filter(|r| !a.hidden.contains(&r.name)).count()),
+        ui::View::Settings => ui::settings_height(a.readings.len()),
+    };
+    ((ui::FLYOUT_W * s).round() as i32, (h * s).round() as i32)
 }
 
 fn animations_enabled() -> bool {
@@ -326,12 +372,17 @@ fn animations_enabled() -> bool {
 /// Accessible name: Narrator reads the window title when the flyout opens.
 fn flyout_title(a: &App) -> Vec<u16> {
     let mut s = format!("{}. ", i18n::tr().battery);
-    s += &a.readings.iter().map(describe).collect::<Vec<_>>().join(". ");
+    s += &a.readings.iter().filter(|r| !a.hidden.contains(&r.name)).map(describe).collect::<Vec<_>>().join(". ");
     s.encode_utf16().chain([0]).collect()
 }
 
 fn open_flyout(anchor: RECT, keyboard: bool) {
-    let Some((rows, dark, title)) = with_app(|a| (a.readings.len(), a.theme.taskbar_dark, flyout_title(a))) else { return };
+    let Some((dark, title)) = with_app(|a| {
+        a.view = ui::View::Main;
+        (a.theme.taskbar_dark, flyout_title(a))
+    }) else {
+        return;
+    };
     unsafe {
         let hinst = GetModuleHandleW(null_mut());
         let cx = (anchor.left + anchor.right) / 2;
@@ -363,7 +414,7 @@ fn open_flyout(anchor: RECT, keyboard: bool) {
 
         let dpi = GetDpiForWindow(hwnd);
         let s = dpi as f32 / 96.0;
-        let (w, h) = flyout_size(rows, dpi);
+        let Some((w, h)) = with_app(|a| flyout_size(a, dpi)) else { return };
         let gap = (12.0 * s) as i32;
         let mut mi: MONITORINFO = std::mem::zeroed();
         mi.cbSize = size_of::<MONITORINFO>() as u32;
@@ -378,16 +429,21 @@ fn open_flyout(anchor: RECT, keyboard: bool) {
         with_app(|a| {
             a.flyout = hwnd;
             a.acrylic = acrylic;
-            a.hover = false;
-            a.pressed = false;
-            a.hover_row = None;
+            a.hover = None;
+            a.pressed = None;
             a.focus = keyboard.then_some(0);
             a.focus_visible = keyboard;
             a.anim = (offset != 0).then(|| (Instant::now(), y + offset, y));
         });
+        // Show it cloaked and paint the first frame before the compositor shows anything:
+        // otherwise DWM can flash an empty (white-bordered) frame on quick open/close.
+        set_cloak(hwnd, true);
         SetWindowPos(hwnd, HWND_TOPMOST, x, y + offset, w, h, SWP_FRAMECHANGED);
         ShowWindow(hwnd, SW_SHOW);
         SetForegroundWindow(hwnd);
+        UpdateWindow(hwnd);
+        DwmFlush();
+        set_cloak(hwnd, false);
         if offset != 0 {
             SetTimer(hwnd, ANIM_TIMER, 8, None);
         }
@@ -411,14 +467,19 @@ fn step_animation(hwnd: HWND) {
     }
 }
 
-/// Resize the open flyout (e.g. device list changed), keeping its bottom edge.
-fn relayout_flyout(hwnd: HWND, rows: usize) {
+fn set_cloak(hwnd: HWND, on: bool) {
+    let v = on as i32;
+    unsafe { DwmSetWindowAttribute(hwnd, DWMWA_CLOAK as _, &v as *const i32 as _, 4) };
+}
+
+/// Resize the open flyout (device list or view changed), keeping its bottom edge.
+fn relayout_flyout(hwnd: HWND) {
     unsafe {
         if let Some(title) = with_app(|a| flyout_title(a)) {
             SetWindowTextW(hwnd, title.as_ptr());
         }
         let dpi = GetDpiForWindow(hwnd);
-        let (w, h) = flyout_size(rows, dpi);
+        let Some((w, h)) = with_app(|a| flyout_size(a, dpi)) else { return };
         let mut r: RECT = std::mem::zeroed();
         GetWindowRect(hwnd, &mut r);
         let dh = h - (r.bottom - r.top);
@@ -447,26 +508,31 @@ fn paint_flyout(hwnd: HWND) {
 
         let pixels = with_app(|a| {
             let (_, t) = flyout_theme(&a.theme);
+            let tr = i18n::tr();
             let status = if a.refreshing {
-                i18n::tr().refreshing.to_string()
+                tr.refreshing.to_string()
             } else if a.have_readings {
-                format!("{}\n{}", i18n::tr().updated.replace("{}", &a.updated), i18n::tr().pin_hint)
+                format!("{}\n{}", tr.updated.replace("{}", &a.updated), tr.pin_hint)
             } else {
-                i18n::tr().reading.to_string()
+                tr.reading.to_string()
             };
             let mut c = ui::Canvas::new(w as usize, h as usize);
             let model = ui::FlyoutModel {
+                view: a.view,
                 readings: &a.readings,
                 status: &status,
-                hover_refresh: a.hover,
-                press_refresh: a.pressed,
-                hover_row: a.hover_row,
                 pinned: &a.pinned,
+                hidden: &a.hidden,
+                no_alerts: &a.no_alerts,
+                startup: a.startup,
+                hover: a.hover,
+                pressed: a.pressed,
                 focus: if a.focus_visible { a.focus } else { None },
             };
-            let hits = ui::render_flyout(&mut c, s, &t, a.acrylic, &model);
-            a.refresh_btn = hits.refresh;
-            a.row_rects = hits.rows;
+            a.targets = ui::render_flyout(&mut c, s, &t, a.acrylic, &model);
+            if a.focus.is_some_and(|f| f >= a.targets.len()) {
+                a.focus = a.targets.len().checked_sub(1);
+            }
             c.to_bgra_premul()
         });
 
@@ -494,31 +560,13 @@ fn paint_flyout(hwnd: HWND) {
     }
 }
 
-fn hit(b: [f32; 4], lparam: LPARAM) -> bool {
+fn target_at(a: &App, lparam: LPARAM) -> Option<usize> {
     let x = (lparam & 0xFFFF) as i16 as f32;
     let y = ((lparam >> 16) & 0xFFFF) as i16 as f32;
-    x >= b[0] && x < b[0] + b[2] && y >= b[1] && y < b[1] + b[3]
-}
-
-fn in_refresh(a: &App, lparam: LPARAM) -> bool {
-    hit(a.refresh_btn, lparam)
-}
-
-fn row_at(a: &App, lparam: LPARAM) -> Option<usize> {
-    a.row_rects.iter().position(|&r| hit(r, lparam))
-}
-
-fn toggle_pin(row: usize) {
-    with_app(|a| {
-        let Some(name) = a.readings.get(row).map(|r| r.name.clone()) else { return };
-        if let Some(i) = a.pinned.iter().position(|p| *p == name) {
-            a.pinned.remove(i);
-        } else {
-            a.pinned.push(name);
-        }
-        save_pinned(&a.pinned);
-        update_tray(a);
-    });
+    a.targets.iter().position(|t| {
+        let b = t.rect;
+        x >= b[0] && x < b[0] + b[2] && y >= b[1] && y < b[1] + b[3]
+    })
 }
 
 /// `visible`: show "Refreshing…" (user-initiated); device events refresh quietly.
@@ -532,13 +580,84 @@ fn request_refresh(visible: bool) {
     });
 }
 
+/// Runs a flyout action (click, or Enter/Space on the focused target).
+fn perform(hwnd: HWND, action: ui::Action) {
+    use ui::Action::*;
+    let mut relayout = false;
+    match action {
+        Refresh => request_refresh(true),
+        OpenSettings | Back => {
+            with_app(|a| {
+                let to_settings = action == OpenSettings;
+                a.view = if to_settings { ui::View::Settings } else { ui::View::Main };
+                a.hover = None;
+                a.pressed = None;
+                // Keep keyboard users on a sensible control: back button / gear button.
+                a.focus = a.focus_visible.then(|| {
+                    if to_settings {
+                        0
+                    } else {
+                        a.readings.iter().filter(|r| !a.hidden.contains(&r.name)).count()
+                    }
+                });
+            });
+            relayout = true;
+        }
+        Pin(i) | Alerts(i) | Show(i) => {
+            with_app(|a| {
+                let Some(name) = a.readings.get(i).map(|r| r.name.clone()) else { return };
+                match action {
+                    Pin(_) => {
+                        toggle_name(&mut a.pinned, &name);
+                        save_list("Pinned", &a.pinned);
+                    }
+                    Alerts(_) => {
+                        toggle_name(&mut a.no_alerts, &name);
+                        save_list("NoAlerts", &a.no_alerts);
+                    }
+                    _ => {
+                        toggle_name(&mut a.hidden, &name);
+                        save_list("Hidden", &a.hidden);
+                    }
+                }
+                update_tray(a);
+            });
+        }
+        Startup => {
+            with_app(|a| {
+                a.startup = !a.startup;
+                set_startup(a.startup);
+                a.startup = startup_enabled();
+            });
+        }
+    }
+    if relayout {
+        relayout_flyout(hwnd);
+    }
+    unsafe { InvalidateRect(hwnd, null_mut(), 0) };
+}
+
 /// Keyboard handling for the flyout. Returns true if the key was used.
 fn flyout_key(hwnd: HWND, vk: u16) -> bool {
     let shift = unsafe { GetKeyState(VK_SHIFT as i32) } < 0;
-    let action = with_app(|a| {
-        let count = a.readings.len() + 1; // rows + refresh button
+    let alt = unsafe { GetKeyState(VK_MENU as i32) } < 0;
+    enum Do {
+        Nothing,
+        Redraw,
+        Run(ui::Action),
+        Close,
+    }
+    let what = with_app(|a| {
+        let count = a.targets.len().max(1);
         let cur = a.focus;
         let next = |d: isize| Some(cur.map_or(if d > 0 { 0 } else { count - 1 }, |c| (c as isize + d).rem_euclid(count as isize) as usize));
+        let settings = a.view == ui::View::Settings;
+        match vk {
+            VK_ESCAPE | VK_BACK if settings => return Do::Run(ui::Action::Back),
+            VK_LEFT if alt && settings => return Do::Run(ui::Action::Back),
+            VK_ESCAPE => return Do::Close,
+            _ => {}
+        }
         a.focus_visible = true;
         match vk {
             VK_TAB if shift => a.focus = next(-1),
@@ -546,25 +665,29 @@ fn flyout_key(hwnd: HWND, vk: u16) -> bool {
             VK_UP | VK_LEFT => a.focus = next(-1),
             VK_HOME => a.focus = Some(0),
             VK_END => a.focus = Some(count - 1),
-            VK_RETURN | VK_SPACE => return Some(cur.map(|c| if c + 1 == count { usize::MAX } else { c })),
-            _ => return None,
+            VK_RETURN | VK_SPACE => {
+                return match cur.and_then(|c| a.targets.get(c)) {
+                    Some(t) => Do::Run(t.action),
+                    None => Do::Redraw,
+                };
+            }
+            _ => return Do::Nothing,
         }
-        Some(None)
+        Do::Redraw
     })
-    .flatten();
-    match action {
-        None => false,
-        Some(None) => {
+    .unwrap_or(Do::Nothing);
+    match what {
+        Do::Nothing => false,
+        Do::Redraw => {
             unsafe { InvalidateRect(hwnd, null_mut(), 0) };
             true
         }
-        Some(Some(usize::MAX)) => {
-            request_refresh(true);
+        Do::Run(action) => {
+            perform(hwnd, action);
             true
         }
-        Some(Some(row)) => {
-            toggle_pin(row);
-            unsafe { InvalidateRect(hwnd, null_mut(), 0) };
+        Do::Close => {
+            unsafe { PostMessageW(hwnd, WM_CLOSE, 0, 0) };
             true
         }
     }
@@ -576,7 +699,7 @@ unsafe extern "system" fn flyout_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
             WM_NCCALCSIZE if wparam != 0 => return 0,
             WM_NCHITTEST => return HTCLIENT as LRESULT,
             WM_SETCURSOR => {
-                let hand = with_app(|a| a.hover || a.hover_row.is_some()).unwrap_or(false);
+                let hand = with_app(|a| a.hover.is_some()).unwrap_or(false);
                 SetCursor(LoadCursorW(null_mut(), if hand { IDC_HAND } else { IDC_ARROW }));
                 return 1;
             }
@@ -594,23 +717,26 @@ unsafe extern "system" fn flyout_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
                     PostMessageW(hwnd, WM_CLOSE, 0, 0);
                 }
             }
+            WM_CLOSE => {
+                // Hide from the compositor first, so no frame flashes while it is torn down.
+                set_cloak(hwnd, true);
+                DestroyWindow(hwnd);
+                return 0;
+            }
             WM_GETDLGCODE => return DLGC_WANTALLKEYS as LRESULT,
             WM_KEYDOWN | WM_SYSKEYDOWN => {
-                if wparam == VK_ESCAPE as usize {
-                    PostMessageW(hwnd, WM_CLOSE, 0, 0);
-                    return 0;
-                }
                 if flyout_key(hwnd, wparam as u16) {
                     return 0;
                 }
             }
             WM_MOUSEMOVE => {
                 let changed = with_app(|a| {
-                    let h = in_refresh(a, lparam);
-                    let r = row_at(a, lparam);
-                    let changed = a.hover != h || a.hover_row != r;
+                    let h = target_at(a, lparam);
+                    let changed = a.hover != h;
                     a.hover = h;
-                    a.hover_row = r;
+                    if a.pressed.is_some() && a.pressed != h {
+                        a.pressed = None;
+                    }
                     changed
                 });
                 let mut tme = TRACKMOUSEEVENT {
@@ -626,37 +752,41 @@ unsafe extern "system" fn flyout_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
             }
             WM_MOUSELEAVE => {
                 with_app(|a| {
-                    a.hover = false;
-                    a.pressed = false;
-                    a.hover_row = None;
+                    a.hover = None;
+                    a.pressed = None;
                 });
                 InvalidateRect(hwnd, null_mut(), 0);
             }
             WM_LBUTTONDOWN => {
                 with_app(|a| {
-                    a.pressed = in_refresh(a, lparam);
+                    a.pressed = target_at(a, lparam);
                     a.focus_visible = false; // focus rings only for keyboard use
                 });
                 InvalidateRect(hwnd, null_mut(), 0);
             }
             WM_LBUTTONUP => {
-                let (clicked, row) = with_app(|a| {
-                    (std::mem::replace(&mut a.pressed, false) && in_refresh(a, lparam), row_at(a, lparam))
+                let action = with_app(|a| {
+                    let p = a.pressed.take();
+                    let t = target_at(a, lparam);
+                    if p.is_some() && p == t {
+                        a.focus = t;
+                        t.and_then(|i| a.targets.get(i)).map(|t| t.action)
+                    } else {
+                        None
+                    }
                 })
-                .unwrap_or((false, None));
-                if clicked {
-                    request_refresh(true);
-                } else if let Some(r) = row {
-                    with_app(|a| a.focus = Some(r));
-                    toggle_pin(r);
+                .flatten();
+                if let Some(action) = action {
+                    perform(hwnd, action);
                 }
                 InvalidateRect(hwnd, null_mut(), 0);
             }
             WM_DPICHANGED => {
                 let r = &*(lparam as *const RECT);
-                let rows = with_app(|a| a.readings.len()).unwrap_or(1);
-                let (w, h) = flyout_size(rows, ((wparam >> 16) & 0xFFFF) as u32);
-                SetWindowPos(hwnd, null_mut(), r.left, r.top, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+                let dpi = ((wparam >> 16) & 0xFFFF) as u32;
+                if let Some((w, h)) = with_app(|a| flyout_size(a, dpi)) {
+                    SetWindowPos(hwnd, null_mut(), r.left, r.top, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+                }
                 return 0;
             }
             WM_DESTROY => {
@@ -664,12 +794,47 @@ unsafe extern "system" fn flyout_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
                 with_app(|a| {
                     a.flyout = null_mut();
                     a.anim = None;
+                    a.targets.clear();
                     a.closed_at = Instant::now();
                 });
             }
             _ => {}
         }
         DefWindowProcW(hwnd, msg, wparam, lparam)
+    }
+}
+
+/// Windows notification when a device drops to 20 % and again at 10 % (once each per
+/// discharge), unless alerts are turned off for it in settings.
+fn check_alerts(a: &mut App) {
+    let mut fire = Vec::new();
+    for r in &a.readings {
+        let Some(st) = r.state else { continue };
+        if st.charging || st.level > 25 {
+            a.alerted.remove(&r.name);
+            continue;
+        }
+        let threshold = match st.level {
+            0..=10 => 10,
+            11..=20 => 20,
+            _ => continue,
+        };
+        let done = a.alerted.get(&r.name).copied().unwrap_or(u8::MAX);
+        if threshold < done {
+            a.alerted.insert(r.name.clone(), threshold);
+            if !a.no_alerts.contains(&r.name) {
+                fire.push((r.clone(), st, threshold));
+            }
+        }
+    }
+    let Some(icon) = a.trays.first() else { return };
+    let size = unsafe { GetSystemMetrics(SM_CXICON) }.max(32);
+    let t = tray_theme(&a.theme);
+    for (r, st, threshold) in fire {
+        let tr = i18n::tr();
+        let body = if threshold <= 10 { tr.alert_critical } else { tr.alert_low };
+        let px = ui::tray_icon(size as usize, Some(r.kind), Some(st), &t);
+        icon.icon.balloon(&format!("{}: {}%", r.name, st.level), body, Some((&px, size)));
     }
 }
 
@@ -718,21 +883,24 @@ unsafe extern "system" fn app_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         }
         match msg {
             WM_APP_READINGS => {
-                let readings = *Box::from_raw(lparam as *mut Vec<Reading>);
+                let mut readings = *Box::from_raw(lparam as *mut Vec<Reading>);
+                if TEST_ALERT.swap(false, Ordering::SeqCst) {
+                    if let Some(r) = readings.first_mut() {
+                        r.state = Some(State { level: 9, charging: false });
+                    }
+                }
                 let flyout = with_app(|a| {
                     a.readings = readings;
                     a.have_readings = true;
                     a.refreshing = false;
                     a.updated = now_hhmm();
-                    if a.focus.is_some_and(|f| f > a.readings.len()) {
-                        a.focus = Some(a.readings.len());
-                    }
                     update_tray(a);
-                    (a.flyout, a.readings.len())
+                    check_alerts(a);
+                    a.flyout
                 });
-                if let Some((f, rows)) = flyout {
+                if let Some(f) = flyout {
                     if !f.is_null() {
-                        relayout_flyout(f, rows);
+                        relayout_flyout(f);
                     }
                 }
                 return 0;
@@ -868,6 +1036,12 @@ fn main() {
     }
     let test_flyout = args.iter().any(|a| a == "--flyout");
     let test_keyboard = args.iter().any(|a| a == "--keyboard");
+    let test_settings = args.iter().any(|a| a == "--settings");
+    let test_alert = args.iter().any(|a| a == "--test-alert");
+    // Keep the autostart entry pointing at this exe if it was moved.
+    if startup_enabled() {
+        set_startup(true);
+    }
 
     unsafe {
         CreateMutexW(null_mut(), 0, w!("BatteryTrayMutex"));
@@ -927,15 +1101,18 @@ fn main() {
             updated: String::new(),
             refreshing: false,
             refresh_tx,
-            pinned: load_pinned(),
+            pinned: load_list("Pinned"),
+            hidden: load_list("Hidden"),
+            no_alerts: load_list("NoAlerts"),
+            startup: startup_enabled(),
+            alerted: Default::default(),
             theme: read_theme(),
             flyout: null_mut(),
             acrylic: false,
-            hover: false,
-            pressed: false,
-            refresh_btn: [0.0; 4],
-            row_rects: Vec::new(),
-            hover_row: None,
+            view: ui::View::Main,
+            targets: Vec::new(),
+            hover: None,
+            pressed: None,
             focus: None,
             focus_visible: false,
             closed_at: Instant::now() - Duration::from_secs(10),
@@ -944,12 +1121,18 @@ fn main() {
     });
     with_app(update_tray);
 
-    if test_flyout || test_keyboard {
+    TEST_ALERT.store(test_alert, Ordering::SeqCst);
+    if test_flyout || test_keyboard || test_settings {
         // Anchor above the bottom-right corner of the primary work area.
         unsafe {
             let mut wa: RECT = std::mem::zeroed();
             SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut wa as *mut RECT as _, 0);
             open_flyout(RECT { left: wa.right - 200, top: wa.bottom + 4, right: wa.right - 180, bottom: wa.bottom + 24 }, test_keyboard);
+            if test_settings {
+                if let Some(f) = with_app(|a| a.flyout) {
+                    perform(f, ui::Action::OpenSettings);
+                }
+            }
         }
     }
 

@@ -312,6 +312,8 @@ pub struct Theme {
     pub hover: Rgba,
     pub press: Rgba,
     pub accent: Rgba,
+    /// Content on accent fills (toggle knob): WinUI TextOnAccentFillColorPrimary.
+    pub on_accent: Rgba,
     pub focus_outer: Rgba,
     pub focus_inner: Rgba,
     pub caution: Rgba,
@@ -336,6 +338,7 @@ pub fn theme(dark: bool, accent: u32) -> Theme {
             hover: rgb(0xFFFFFF, 0.0605),
             press: rgb(0xFFFFFF, 0.0419),
             accent: acc,
+            on_accent: rgb(0x000000, 1.0),
             focus_outer: rgb(0xFFFFFF, 1.0),
             focus_inner: rgb(0x000000, 0.7),
             caution: rgb(0xFCE100, 1.0),
@@ -356,6 +359,7 @@ pub fn theme(dark: bool, accent: u32) -> Theme {
             hover: rgb(0x000000, 0.0373),
             press: rgb(0x000000, 0.0241),
             accent: acc,
+            on_accent: rgb(0xFFFFFF, 1.0),
             focus_outer: rgb(0x000000, 0.896),
             focus_inner: rgb(0xFFFFFF, 1.0),
             caution: rgb(0x9D5D00, 1.0),
@@ -569,66 +573,165 @@ const HEADER_H: f32 = 52.0;
 const ROW_H: f32 = 72.0;
 const ROW_GAP: f32 = 4.0;
 const FOOTER_H: f32 = 56.0;
+const STARTUP_H: f32 = 52.0;
+const SUBHEAD_H: f32 = 36.0;
+const DEVICE_H: f32 = 84.0;
 
-pub fn flyout_height(rows: usize) -> f32 {
+/// Logical height of the main view with `rows` visible devices.
+pub fn main_height(rows: usize) -> f32 {
     let rows = rows.max(1) as f32;
     HEADER_H + rows * ROW_H + (rows - 1.0) * ROW_GAP + 12.0 + FOOTER_H
 }
 
+/// Logical height of the settings view listing `devices` devices.
+pub fn settings_height(devices: usize) -> f32 {
+    let d = devices as f32;
+    HEADER_H + STARTUP_H + SUBHEAD_H + d * DEVICE_H + (d - 1.0).max(0.0) * ROW_GAP + 12.0
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum View {
+    Main,
+    Settings,
+}
+
+/// What a click (or Enter/Space on the focused target) does.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Action {
+    /// Pin/unpin `readings[i]` to the taskbar.
+    Pin(usize),
+    Refresh,
+    OpenSettings,
+    Back,
+    Startup,
+    /// Toggle low-battery alerts for `readings[i]`.
+    Alerts(usize),
+    /// Toggle whether `readings[i]` is shown.
+    Show(usize),
+}
+
+/// A clickable/focusable element, in physical px.
+#[derive(Clone, Copy, Debug)]
+pub struct Target {
+    pub rect: [f32; 4],
+    pub radius: f32,
+    pub action: Action,
+}
+
 pub struct FlyoutModel<'a> {
+    pub view: View,
+    /// All devices; the main view skips hidden ones.
     pub readings: &'a [Reading],
     pub status: &'a str,
-    pub hover_refresh: bool,
-    pub press_refresh: bool,
-    pub hover_row: Option<usize>,
     pub pinned: &'a [String],
-    /// Keyboard focus (row index, or rows.len() for the refresh button) when visible.
+    pub hidden: &'a [String],
+    pub no_alerts: &'a [String],
+    pub startup: bool,
+    /// Indices into the returned targets (from the previous paint).
+    pub hover: Option<usize>,
+    pub pressed: Option<usize>,
+    /// Keyboard focus, only when it should be drawn.
     pub focus: Option<usize>,
 }
 
-pub struct FlyoutHits {
-    pub refresh: [f32; 4],
-    pub rows: Vec<[f32; 4]>,
+/// Collects targets in paint order and tells the caller whether each is hovered/pressed.
+struct Targets<'a> {
+    list: Vec<Target>,
+    hover: Option<usize>,
+    pressed: Option<usize>,
+    _m: std::marker::PhantomData<&'a ()>,
 }
 
-/// Renders the flyout; returns clickable rects (x, y, w, h) in physical px.
-pub fn render_flyout(c: &mut Canvas, s: f32, t: &Theme, acrylic: bool, m: &FlyoutModel) -> FlyoutHits {
-    let mut rows = Vec::new();
-    let fo = fonts();
-    let w = c.w as f32;
-    let h = c.h as f32;
+impl Targets<'_> {
+    fn push(&mut self, rect: [f32; 4], radius: f32, action: Action) -> (bool, bool) {
+        let i = self.list.len();
+        self.list.push(Target { rect, radius, action });
+        (self.hover == Some(i), self.pressed == Some(i))
+    }
+}
+
+/// Subtle hover/press fill for buttons (WinUI SubtleFillColor).
+fn subtle(c: &mut Canvas, t: &Theme, r: [f32; 4], radius: f32, (hover, press): (bool, bool)) {
+    if press {
+        c.rect(r[0], r[1], r[2], r[3], radius, t.press);
+    } else if hover {
+        c.rect(r[0], r[1], r[2], r[3], radius, t.hover);
+    }
+}
+
+fn card(c: &mut Canvas, t: &Theme, s: f32, [x, y, w, h]: [f32; 4], hover: bool) {
+    c.rect(x, y, w, h, 8.0 * s, t.card_stroke);
+    c.rect(x + s, y + s, w - 2.0 * s, h - 2.0 * s, 7.0 * s, t.card);
+    if hover {
+        c.rect(x + s, y + s, w - 2.0 * s, h - 2.0 * s, 7.0 * s, t.hover);
+    }
+}
+
+/// WinUI ToggleSwitch: 40×20 pill; accent fill with the knob on the right when on.
+fn toggle(c: &mut Canvas, t: &Theme, s: f32, x: f32, cy: f32, on: bool, hover: bool) {
+    let (w, h) = (40.0 * s, 20.0 * s);
+    let y = cy - h / 2.0;
+    let knob = if hover { 14.0 } else { 12.0 } * s;
+    if on {
+        c.rect(x, y, w, h, h / 2.0, t.accent);
+        let kx = x + w - 10.0 * s;
+        c.rect(kx - knob / 2.0, cy - knob / 2.0, knob, knob, knob / 2.0, t.on_accent);
+    } else {
+        if hover {
+            c.rect(x, y, w, h, h / 2.0, t.hover);
+        }
+        c.ring(x, y, w, h, h / 2.0, s, t.text2);
+        let kx = x + 10.0 * s;
+        c.rect(kx - knob / 2.0, cy - knob / 2.0, knob, knob, knob / 2.0, t.text2);
+    }
+}
+
+/// Renders the flyout; returns its clickable targets in paint (= Tab) order.
+pub fn render_flyout(c: &mut Canvas, s: f32, t: &Theme, acrylic: bool, m: &FlyoutModel) -> Vec<Target> {
     if !acrylic {
         c.fill(t.fallback_bg);
     } else if t.tint[3] > 0.0 {
         c.fill(t.tint);
     }
-    let tr = crate::i18n::tr();
+    let mut tg = Targets { list: Vec::new(), hover: m.hover, pressed: m.pressed, _m: std::marker::PhantomData };
+    match m.view {
+        View::Main => render_main(c, s, t, m, &mut tg),
+        View::Settings => render_settings(c, s, t, m, &mut tg),
+    }
+    // WinUI focus visual: 2 px outer + 1 px inner stroke around the control.
+    if let Some(f) = m.focus.and_then(|i| tg.list.get(i)) {
+        let ([x, y, w, h], r, g) = (f.rect, f.radius, 2.0 * s);
+        c.ring(x - g, y - g, w + 2.0 * g, h + 2.0 * g, r + g, 2.0 * s, t.focus_outer);
+        c.ring(x, y, w, h, r, s, t.focus_inner);
+    }
+    tg.list
+}
 
-    // Header
+fn render_main(c: &mut Canvas, s: f32, t: &Theme, m: &FlyoutModel, tg: &mut Targets) {
+    let fo = fonts();
+    let tr = crate::i18n::tr();
+    let w = c.w as f32;
+    let h = c.h as f32;
+
     c.text(&fo.semibold, 14.0 * s, 16.0 * s, 32.0 * s, tr.battery, t.text);
 
-    // Device cards
     let mut y = HEADER_H * s;
     let x = 12.0 * s;
     let cw = w - 24.0 * s;
-    if m.readings.is_empty() {
-        c.rect(x, y, cw, ROW_H * s, 8.0 * s, t.card_stroke);
-        c.rect(x + s, y + s, cw - 2.0 * s, ROW_H * s - 2.0 * s, 7.0 * s, t.card);
-        c.text(&fo.regular, 14.0 * s, x + 16.0 * s, y + 40.0 * s, tr.reading, t.text2);
+    let visible: Vec<usize> = (0..m.readings.len()).filter(|&i| !m.hidden.contains(&m.readings[i].name)).collect();
+    if visible.is_empty() {
+        card(c, t, s, [x, y, cw, ROW_H * s], false);
+        let msg = if m.readings.is_empty() { tr.reading } else { tr.no_devices };
+        c.text(&fo.regular, 14.0 * s, x + 16.0 * s, y + 40.0 * s, msg, t.text2);
     }
-    for (i, r) in m.readings.iter().enumerate() {
+    for i in visible {
+        let r = &m.readings[i];
         let rh = ROW_H * s;
-        rows.push([x, y, cw, rh]);
-        c.rect(x, y, cw, rh, 8.0 * s, t.card_stroke);
-        c.rect(x + s, y + s, cw - 2.0 * s, rh - 2.0 * s, 7.0 * s, t.card);
-        let hovered = m.hover_row == Some(i);
-        if hovered {
-            c.rect(x + s, y + s, cw - 2.0 * s, rh - 2.0 * s, 7.0 * s, t.hover);
-        }
+        let (hovered, _) = tg.push([x, y, cw, rh], 8.0 * s, Action::Pin(i));
+        card(c, t, s, [x, y, cw, rh], hovered);
 
-        let glyph = kind_glyph(r.kind);
         let online = r.state.is_some();
-        c.glyph(glyph, 20.0 * s, x + 28.0 * s, y + 30.0 * s, if online { t.text } else { t.text3 });
+        c.glyph(kind_glyph(r.kind), 20.0 * s, x + 28.0 * s, y + 30.0 * s, if online { t.text } else { t.text3 });
 
         let tx = x + 56.0 * s;
         let right = x + cw - 16.0 * s;
@@ -678,12 +781,16 @@ pub fn render_flyout(c: &mut Canvas, s: f32, t: &Theme, acrylic: bool, m: &Flyou
         y += rh + ROW_GAP * s;
     }
 
-    // Footer
+    // Footer: status text, then settings and refresh buttons.
     let fy = h - FOOTER_H * s;
     c.rect(0.0, fy, w, FOOTER_H * s, 0.0, t.footer);
     c.rect(0.0, fy, w, s.max(1.0), 0.0, t.divider);
     let bs = 36.0 * s;
-    let max_w = w - 16.0 * s - (24.0 * s + bs);
+    let by = fy + (FOOTER_H * s - bs) / 2.0;
+    let refresh = [w - 12.0 * s - bs, by, bs, bs];
+    let gear = [refresh[0] - 4.0 * s - bs, by, bs, bs];
+
+    let max_w = gear[0] - 24.0 * s;
     let mut lines = m.status.lines();
     match (lines.next(), lines.next()) {
         (Some(a), Some(b)) => {
@@ -696,24 +803,70 @@ pub fn render_flyout(c: &mut Canvas, s: f32, t: &Theme, acrylic: bool, m: &Flyou
         _ => {}
     }
 
-    let btn = [w - 12.0 * s - bs, fy + (FOOTER_H * s - bs) / 2.0, bs, bs];
-    if m.press_refresh {
-        c.rect(btn[0], btn[1], bs, bs, 4.0 * s, t.press);
-    } else if m.hover_refresh {
-        c.rect(btn[0], btn[1], bs, bs, 4.0 * s, t.hover);
-    }
-    c.glyph('\u{E72C}', 16.0 * s, btn[0] + bs / 2.0, btn[1] + bs / 2.0, t.text);
-    // WinUI focus visual: 2 px outer + 1 px inner stroke just outside the control.
-    let target = match m.focus {
-        Some(i) if i < rows.len() => Some((rows[i], 8.0 * s)),
-        Some(_) => Some((btn, 4.0 * s)),
-        None => None,
-    };
-    if let Some(([x, y, w, h], r)) = target {
-        let g = 2.0 * s;
-        c.ring(x - g, y - g, w + 2.0 * g, h + 2.0 * g, r + g, 2.0 * s, t.focus_outer);
-        c.ring(x, y, w, h, r, s, t.focus_inner);
-    }
-    FlyoutHits { refresh: btn, rows }
+    let st = tg.push(gear, 4.0 * s, Action::OpenSettings);
+    subtle(c, t, gear, 4.0 * s, st);
+    c.glyph('\u{E713}', 16.0 * s, gear[0] + bs / 2.0, gear[1] + bs / 2.0, t.text);
+    let st = tg.push(refresh, 4.0 * s, Action::Refresh);
+    subtle(c, t, refresh, 4.0 * s, st);
+    c.glyph('\u{E72C}', 16.0 * s, refresh[0] + bs / 2.0, refresh[1] + bs / 2.0, t.text);
 }
 
+fn render_settings(c: &mut Canvas, s: f32, t: &Theme, m: &FlyoutModel, tg: &mut Targets) {
+    let fo = fonts();
+    let tr = crate::i18n::tr();
+    let w = c.w as f32;
+
+    // Header: back button + title.
+    let back = [8.0 * s, 8.0 * s, 36.0 * s, 36.0 * s];
+    let st = tg.push(back, 4.0 * s, Action::Back);
+    subtle(c, t, back, 4.0 * s, st);
+    c.glyph('\u{E72B}', 16.0 * s, back[0] + 18.0 * s, back[1] + 18.0 * s, t.text);
+    c.text(&fo.semibold, 14.0 * s, 52.0 * s, 32.0 * s, tr.settings, t.text);
+
+    let x = 12.0 * s;
+    let cw = w - 24.0 * s;
+    let mut y = HEADER_H * s;
+
+    // Start with Windows
+    let r = [x, y, cw, (STARTUP_H - 4.0) * s];
+    let (hover, _) = tg.push(r, 8.0 * s, Action::Startup);
+    card(c, t, s, r, hover);
+    let cy = y + r[3] / 2.0;
+    c.glyph('\u{E7E8}', 16.0 * s, x + 26.0 * s, cy, t.text);
+    let tx = x + cw - 16.0 * s - 40.0 * s;
+    let label = ellipsize(&fo.regular, 14.0 * s, tr.start_with_windows, tx - x - 64.0 * s);
+    c.text(&fo.regular, 14.0 * s, x + 52.0 * s, cy + 5.0 * s, &label, t.text);
+    toggle(c, t, s, tx, cy, m.startup, false);
+    y += STARTUP_H * s;
+
+    // Devices
+    c.text(&fo.semibold, 14.0 * s, x + 4.0 * s, y + 24.0 * s, tr.devices, t.text);
+    y += SUBHEAD_H * s;
+    for (i, r) in m.readings.iter().enumerate() {
+        let dh = DEVICE_H * s;
+        card(c, t, s, [x, y, cw, dh], false);
+        let online = r.state.is_some();
+        c.glyph(kind_glyph(r.kind), 16.0 * s, x + 26.0 * s, y + 22.0 * s, if online { t.text } else { t.text3 });
+        let name = ellipsize(&fo.regular, 14.0 * s, &r.name, cw - 64.0 * s);
+        c.text(&fo.regular, 14.0 * s, x + 52.0 * s, y + 27.0 * s, &name, if online { t.text } else { t.text2 });
+
+        // Two labelled toggles: low-battery alerts, show in the list.
+        let half = (cw - 52.0 * s) / 2.0;
+        let items = [
+            (Action::Alerts(i), tr.alerts, !m.no_alerts.contains(&r.name)),
+            (Action::Show(i), tr.show, !m.hidden.contains(&r.name)),
+        ];
+        for (k, (action, label, on)) in items.into_iter().enumerate() {
+            let gx = x + 46.0 * s + k as f32 * half;
+            let area = [gx, y + 42.0 * s, half - 4.0 * s, 34.0 * s];
+            let (hover, press) = tg.push(area, 4.0 * s, action);
+            subtle(c, t, area, 4.0 * s, (hover, press));
+            let cy = area[1] + area[3] / 2.0;
+            toggle(c, t, s, gx + 6.0 * s, cy, on, false);
+            let lx = gx + 54.0 * s;
+            let label = ellipsize(&fo.regular, 12.0 * s, label, area[0] + area[2] - lx - 4.0 * s);
+            c.text(&fo.regular, 12.0 * s, lx, cy + 4.5 * s, &label, t.text);
+        }
+        y += dh + ROW_GAP * s;
+    }
+}

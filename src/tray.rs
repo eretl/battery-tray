@@ -135,6 +135,31 @@ impl NotifyIcon {
         }
     }
 
+    /// Windows notification (shown as a toast on Windows 10/11) from this icon.
+    /// `icon`: optional large image as straight-alpha RGBA.
+    pub fn balloon(&self, title: &str, text: &str, icon: Option<(&[u8], i32)>) {
+        unsafe {
+            let mut d = self.data(NIF_INFO);
+            d.szInfoTitle = to_wide_buf::<64>(title);
+            d.szInfo = to_wide_buf::<256>(text);
+            let big = icon.map(|(px, n)| hicon_from_rgba(px, n)).filter(|h| !h.is_null());
+            d.dwInfoFlags = match big {
+                Some(h) => {
+                    d.hBalloonIcon = h;
+                    NIIF_USER | NIIF_LARGE_ICON
+                }
+                None => NIIF_WARNING,
+            };
+            let ok = Shell_NotifyIconW(NIM_MODIFY, &d);
+            if std::env::var_os("BATTERY_TRAY_DEBUG").is_some() {
+                eprintln!("balloon uid={} ok={ok} err={}", self.uid, GetLastError());
+            }
+            if let Some(h) = big {
+                DestroyIcon(h);
+            }
+        }
+    }
+
     /// Screen rectangle of the icon (physical px).
     pub fn rect(&self) -> Option<RECT> {
         let id = NOTIFYICONIDENTIFIER {

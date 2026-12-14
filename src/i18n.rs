@@ -17,6 +17,13 @@ pub struct Strings {
     pub no_devices: &'static str,
     pub refresh: &'static str,
     pub quit: &'static str,
+    pub settings: &'static str,
+    pub start_with_windows: &'static str,
+    pub devices: &'static str,
+    pub alerts: &'static str,
+    pub show: &'static str,
+    pub alert_low: &'static str,
+    pub alert_critical: &'static str,
 }
 
 const EN: Strings = Strings {
@@ -33,6 +40,13 @@ const EN: Strings = Strings {
     no_devices: "No devices connected",
     refresh: "Refresh",
     quit: "Quit",
+    settings: "Settings",
+    start_with_windows: "Start with Windows",
+    devices: "Devices",
+    alerts: "Alerts",
+    show: "Show",
+    alert_low: "Battery is low.",
+    alert_critical: "Battery is almost empty. Charge it soon.",
 };
 
 const CS: Strings = Strings {
@@ -49,6 +63,13 @@ const CS: Strings = Strings {
     no_devices: "Žádná připojená zařízení",
     refresh: "Obnovit",
     quit: "Ukončit",
+    settings: "Nastavení",
+    start_with_windows: "Spouštět se systémem Windows",
+    devices: "Zařízení",
+    alerts: "Upozornění",
+    show: "Zobrazit",
+    alert_low: "Baterie je slabá.",
+    alert_critical: "Baterie je téměř vybitá. Brzy ji nabijte.",
 };
 
 const ZH: Strings = Strings {
@@ -65,6 +86,13 @@ const ZH: Strings = Strings {
     no_devices: "未连接任何设备",
     refresh: "刷新",
     quit: "退出",
+    settings: "设置",
+    start_with_windows: "开机时启动",
+    devices: "设备",
+    alerts: "低电量提醒",
+    show: "显示",
+    alert_low: "电量低。",
+    alert_critical: "电量即将耗尽，请尽快充电。",
 };
 
 const ES: Strings = Strings {
@@ -81,6 +109,13 @@ const ES: Strings = Strings {
     no_devices: "No hay dispositivos conectados",
     refresh: "Actualizar",
     quit: "Salir",
+    settings: "Configuración",
+    start_with_windows: "Iniciar con Windows",
+    devices: "Dispositivos",
+    alerts: "Avisos",
+    show: "Mostrar",
+    alert_low: "Batería baja.",
+    alert_critical: "La batería está casi agotada. Cárgala pronto.",
 };
 
 const FR: Strings = Strings {
@@ -97,6 +132,13 @@ const FR: Strings = Strings {
     no_devices: "Aucun appareil connecté",
     refresh: "Actualiser",
     quit: "Quitter",
+    settings: "Paramètres",
+    start_with_windows: "Lancer au démarrage de Windows",
+    devices: "Appareils",
+    alerts: "Alertes",
+    show: "Afficher",
+    alert_low: "Batterie faible.",
+    alert_critical: "La batterie est presque vide. Rechargez-la bientôt.",
 };
 
 const DE: Strings = Strings {
@@ -113,6 +155,13 @@ const DE: Strings = Strings {
     no_devices: "Keine Geräte verbunden",
     refresh: "Aktualisieren",
     quit: "Beenden",
+    settings: "Einstellungen",
+    start_with_windows: "Mit Windows starten",
+    devices: "Geräte",
+    alerts: "Warnungen",
+    show: "Anzeigen",
+    alert_low: "Akku schwach.",
+    alert_critical: "Der Akku ist fast leer. Bitte bald aufladen.",
 };
 
 #[link(name = "kernel32")]
