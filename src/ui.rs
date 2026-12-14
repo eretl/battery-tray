@@ -645,7 +645,8 @@ const ROW_GAP: f32 = 4.0;
 const FOOTER_H: f32 = 56.0;
 const STARTUP_H: f32 = 52.0;
 const SUBHEAD_H: f32 = 36.0;
-const DEVICE_H: f32 = 84.0;
+const DEVICE_H: f32 = 96.0;
+const DEVICE_HEAD_H: f32 = 52.0;
 
 /// Devices shown before a list scrolls. `BATTERY_TRAY_MAX_ROWS` overrides it (testing).
 pub fn max_rows() -> usize {
@@ -1029,40 +1030,44 @@ fn render_settings(c: &mut Canvas, s: f32, t: &Theme, m: &FlyoutModel, tg: &mut 
         let dh = DEVICE_H * s;
         card(c, t, s, [x, y, cw, dh], false);
         let online = r.state.is_some();
-        c.glyph(kind_glyph(r.kind), 16.0 * s, x + 26.0 * s, y + 22.0 * s, if online { t.text } else { t.text3 });
-        let name = ellipsize(&fo.regular, 14.0 * s, &r.name, cw - 64.0 * s);
-        c.text(&fo.regular, 14.0 * s, x + 52.0 * s, y + 27.0 * s, &name, if online { t.text } else { t.text2 });
+        c.glyph(kind_glyph(r.kind), 16.0 * s, x + 26.0 * s, y + DEVICE_HEAD_H * s / 2.0, if online { t.text } else { t.text3 });
 
-        let half = (cw - 52.0 * s) / 2.0;
+        let right = x + cw - 16.0 * s;
 
-        // Alert level: a WinUI ComboBox-like button that opens a menu of levels.
+        // Header row: device, and on the right "Show" + toggle (one target).
+        let head_cy = y + DEVICE_HEAD_H * s / 2.0;
+        let show_w = measure(&fo.regular, 14.0 * s, tr.show).min(cw * 0.35);
+        let show_area = [right - 40.0 * s - 12.0 * s - show_w - 8.0 * s, y + 8.0 * s, show_w + 8.0 * s + 12.0 * s + 40.0 * s + 8.0 * s, DEVICE_HEAD_H * s - 16.0 * s];
+        let (hover, press) = tg.push(show_area, 4.0 * s, Action::Show(i));
+        subtle(c, t, show_area, 4.0 * s, (hover, press));
+        let label = ellipsize(&fo.regular, 14.0 * s, tr.show, show_w);
+        c.text(&fo.regular, 14.0 * s, show_area[0] + 8.0 * s, head_cy + 5.0 * s, &label, t.text2);
+        toggle(c, t, s, right - 40.0 * s, head_cy, !m.hidden.contains(&r.name), hover);
+        let name = ellipsize(&fo.regular, 14.0 * s, &r.name, show_area[0] - x - 52.0 * s - 8.0 * s);
+        c.text(&fo.regular, 14.0 * s, x + 52.0 * s, head_cy + 5.0 * s, &name, if online { t.text } else { t.text2 });
+
+        // Divider between the rows, as in a Windows 11 Settings expander.
+        let dy = y + DEVICE_HEAD_H * s;
+        c.rect(x + s, dy, cw - 2.0 * s, s.max(1.0), 0.0, t.divider);
+
+        // Alert row: bell + label, ComboBox with only the value on the right.
         let level = m.alert_levels.iter().find(|(n, _)| *n == r.name).map_or(m.default_alert, |&(_, l)| l);
-        let gx = x + 46.0 * s;
-        let area = [gx + 4.0 * s, y + 46.0 * s, half - 12.0 * s, 28.0 * s];
-        let (hover, press) = tg.push(area, 4.0 * s, Action::Alerts(i));
-        c.rect(area[0], area[1], area[2], area[3], 4.0 * s, t.card_stroke);
-        c.rect(area[0] + s, area[1] + s, area[2] - 2.0 * s, area[3] - 2.0 * s, 3.0 * s, t.card);
-        subtle(c, t, [area[0] + s, area[1] + s, area[2] - 2.0 * s, area[3] - 2.0 * s], 3.0 * s, (hover, press));
-        let cy = area[1] + area[3] / 2.0;
         let on = level > 0;
-        c.glyph(if on { '\u{EA8F}' } else { '\u{E7ED}' }, 14.0 * s, area[0] + 16.0 * s, cy, if on { t.text } else { t.text3 });
+        let row_cy = dy + (DEVICE_H - DEVICE_HEAD_H) * s / 2.0;
         let value = if on { format!("{level}%") } else { tr.off.to_string() };
-        let vx = area[0] + 30.0 * s;
-        let chevron_x = area[0] + area[2] - 14.0 * s;
-        let label = ellipsize(&fo.regular, 12.0 * s, &format!("{} {}", tr.alerts, value), chevron_x - vx - 8.0 * s);
-        c.text(&fo.regular, 12.0 * s, vx, cy + 4.5 * s, &label, if on { t.text } else { t.text2 });
-        c.glyph('\u{E70D}', 10.0 * s, chevron_x, cy, t.text2);
-
-        // Show in the list: labelled toggle.
-        let gx = x + 46.0 * s + half;
-        let area = [gx, y + 42.0 * s, half - 4.0 * s, 34.0 * s];
-        let (hover, press) = tg.push(area, 4.0 * s, Action::Show(i));
-        subtle(c, t, area, 4.0 * s, (hover, press));
-        let cy = area[1] + area[3] / 2.0;
-        toggle(c, t, s, gx + 6.0 * s, cy, !m.hidden.contains(&r.name), false);
-        let lx = gx + 54.0 * s;
-        let label = ellipsize(&fo.regular, 12.0 * s, tr.show, area[0] + area[2] - lx - 4.0 * s);
-        c.text(&fo.regular, 12.0 * s, lx, cy + 4.5 * s, &label, t.text);
+        let widest = measure(&fo.regular, 14.0 * s, tr.off).max(measure(&fo.regular, 14.0 * s, "50%"));
+        let combo_w = widest + 12.0 * s + 8.0 * s + 12.0 * s + 10.0 * s; // pad, gap, chevron, pad
+        let combo = [right - combo_w, row_cy - 16.0 * s, combo_w, 32.0 * s];
+        c.glyph(if on { '\u{EA8F}' } else { '\u{E7ED}' }, 16.0 * s, x + 26.0 * s, row_cy, if on { t.text } else { t.text3 });
+        let label = ellipsize(&fo.regular, 14.0 * s, tr.alerts, combo[0] - x - 52.0 * s - 8.0 * s);
+        c.text(&fo.regular, 14.0 * s, x + 52.0 * s, row_cy + 5.0 * s, &label, t.text);
+        let (hover, press) = tg.push(combo, 4.0 * s, Action::Alerts(i));
+        c.rect(combo[0], combo[1], combo[2], combo[3], 4.0 * s, t.card_stroke);
+        let inner = [combo[0] + s, combo[1] + s, combo[2] - 2.0 * s, combo[3] - 2.0 * s];
+        c.rect(inner[0], inner[1], inner[2], inner[3], 3.0 * s, t.card);
+        subtle(c, t, inner, 3.0 * s, (hover, press));
+        c.text(&fo.regular, 14.0 * s, combo[0] + 12.0 * s, row_cy + 5.0 * s, &value, if on { t.text } else { t.text2 });
+        c.glyph('\u{E70D}', 12.0 * s, combo[0] + combo[2] - 16.0 * s, row_cy, t.text2);
     })
 }
 
