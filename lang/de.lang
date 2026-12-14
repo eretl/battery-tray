@@ -38,3 +38,14 @@ now = Jetzt
 details = Details
 back = Zurück
 pinned = An die Taskleiste angeheftet
+
+# Updates ("{}" is a version number)
+version = Version {}
+check_updates = Nach Updates suchen
+checking = Wird gesucht…
+up_to_date = Sie sind auf dem neuesten Stand
+update_available = Version {} ist verfügbar
+update = Aktualisieren
+downloading = Wird heruntergeladen…
+check_failed = Suche nach Updates fehlgeschlagen
+update_failed = Update fehlgeschlagen

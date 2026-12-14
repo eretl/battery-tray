@@ -38,3 +38,14 @@ now = Maintenant
 details = Détails
 back = Retour
 pinned = Épinglé à la barre des tâches
+
+# Updates ("{}" is a version number)
+version = Version {}
+check_updates = Rechercher des mises à jour
+checking = Recherche…
+up_to_date = Vous êtes à jour
+update_available = La version {} est disponible
+update = Mettre à jour
+downloading = Téléchargement…
+check_failed = Impossible de rechercher des mises à jour
+update_failed = Échec de la mise à jour

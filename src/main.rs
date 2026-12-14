@@ -8,6 +8,7 @@
 mod a11y;
 mod devices;
 mod history;
+mod updater;
 mod i18n;
 mod menu;
 mod tray;
@@ -45,6 +46,8 @@ pub const WM_APP_TRAY: u32 = WM_APP + 2;
 const WM_APP_A11Y: u32 = WM_APP + 3;
 /// Flyout: a screen reader invoked target wParam.
 const WM_APP_A11Y_DO: u32 = WM_APP + 4;
+/// Update check/install finished: lParam = Box<updater::Status>, or 0 = quit for the update.
+const WM_APP_UPDATE: u32 = WM_APP + 5;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const NIN_SELECT: u32 = WM_USER; // left click on a tray icon
 const NIN_KEYSELECT: u32 = WM_USER + 1; // Enter/Space on a focused tray icon
@@ -101,6 +104,7 @@ struct App {
     list_band: [f32; 2],
     closed_at: Instant,
     history: history::History,
+    update: updater::Status,
     anim: Option<(Instant, i32, i32)>, // start, from y, to y
 }
 
@@ -629,6 +633,7 @@ fn paint_flyout(hwnd: HWND) {
                 estimates: &estimates,
                 history: samples,
                 now: history::now(),
+                update: &a.update,
             };
             let out = ui::render_flyout(&mut c, s, &t, a.acrylic, &model);
             a.targets = out.targets;
@@ -741,6 +746,7 @@ fn perform(hwnd: HWND, action: ui::Action) {
                 update_tray(a);
             });
         }
+        Update => start_update(),
         Startup => {
             with_app(|a| {
                 a.startup = !a.startup;
@@ -756,6 +762,30 @@ fn perform(hwnd: HWND, action: ui::Action) {
         InvalidateRect(hwnd, null_mut(), 0);
         PostMessageW(hwnd, WM_APP_A11Y, 1, 0);
     }
+}
+
+// --------------------------------------------------------------- update ---
+
+/// The Settings page's update button: check, or install what the check found.
+fn start_update() {
+    let Some((hwnd, status)) = with_app(|a| (a.hwnd, a.update.clone())) else { return };
+    let next = match &status {
+        updater::Status::Checking | updater::Status::Downloading => return,
+        updater::Status::Available(_) => updater::Status::Downloading,
+        _ => updater::Status::Checking,
+    };
+    with_app(|a| a.update = next);
+    let hwnd = hwnd as usize;
+    std::thread::spawn(move || {
+        let lparam = match status {
+            updater::Status::Available(r) => match updater::install(&r) {
+                Ok(()) => 0,
+                Err(()) => Box::into_raw(Box::new(updater::Status::InstallFailed)) as isize,
+            },
+            _ => Box::into_raw(Box::new(updater::check())) as isize,
+        };
+        unsafe { PostMessageW(hwnd as HWND, WM_APP_UPDATE, 0, lparam) };
+    });
 }
 
 // -------------------------------------------------------- accessibility ---
@@ -832,6 +862,21 @@ fn build_flyout_a11y_model(_hwnd: HWND) -> Option<a11y::Model> {
                     Refresh => it.name = tr.refresh.to_string(),
                     OpenSettings => it.name = tr.settings.to_string(),
                     Back => it.name = tr.back.to_string(),
+                    Update => {
+                        it.name = match &a.update {
+                            updater::Status::Available(r) => format!("{} {}", tr.update, r.version),
+                            updater::Status::Checking => tr.checking.to_string(),
+                            updater::Status::Downloading => tr.downloading.to_string(),
+                            _ => tr.check_updates.to_string(),
+                        };
+                        it.description = Some(match &a.update {
+                            updater::Status::UpToDate => tr.up_to_date.to_string(),
+                            updater::Status::Failed => tr.check_failed.to_string(),
+                            updater::Status::InstallFailed => tr.update_failed.to_string(),
+                            updater::Status::Available(r) => tr.update_available.replace("{}", &r.version),
+                            _ => tr.version.replace("{}", updater::CURRENT),
+                        });
+                    }
                     Startup => {
                         it.name = tr.start_with_windows.to_string();
                         it.role = ROLE_CHECKBUTTON;
@@ -1229,6 +1274,22 @@ unsafe extern "system" fn app_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             return 0;
         }
         match msg {
+            WM_APP_UPDATE => {
+                if lparam == 0 {
+                    PostQuitMessage(0); // the setup or the new exe takes over
+                    return 0;
+                }
+                let status = *Box::from_raw(lparam as *mut updater::Status);
+                let flyout = with_app(|a| {
+                    a.update = status;
+                    a.flyout
+                });
+                if let Some(f) = flyout.filter(|f| !f.is_null()) {
+                    InvalidateRect(f, null_mut(), 0);
+                    PostMessageW(f, WM_APP_A11Y, 1, 0);
+                }
+                return 0;
+            }
             WM_APP_READINGS => {
                 let mut readings = *Box::from_raw(lparam as *mut Vec<Reading>);
                 if TEST_ALERT.swap(false, Ordering::SeqCst) {
@@ -1403,6 +1464,10 @@ fn main() {
         }
         return;
     }
+    if args.iter().any(|a| a == "--check-update") {
+        println!("Current version {}: {:?}", updater::CURRENT, updater::check());
+        return;
+    }
     let probe_vid = args.iter().position(|a| a == "--probe-hid").and_then(|i| args.get(i + 1)).and_then(|v| u16::from_str_radix(v, 16).ok());
     if args.iter().any(|a| a == "--probe-valve") || probe_vid.is_some() {
         let report = match probe_vid {
@@ -1431,11 +1496,23 @@ fn main() {
         set_startup(true);
     }
 
+    let updated = args.iter().any(|a| a == "--updated");
     unsafe {
-        CreateMutexW(null_mut(), 0, w!("BatteryTrayMutex"));
-        if GetLastError() == ERROR_ALREADY_EXISTS {
-            return;
+        // After a portable update the old copy may still be exiting: give it a few seconds.
+        let mut tries = if updated { 40 } else { 1 };
+        loop {
+            let m = CreateMutexW(null_mut(), 0, w!("BatteryTrayMutex"));
+            if GetLastError() != ERROR_ALREADY_EXISTS {
+                break;
+            }
+            CloseHandle(m);
+            tries -= 1;
+            if tries == 0 {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(250));
         }
+        updater::cleanup();
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let _ = TASKBAR_CREATED.set(RegisterWindowMessageW(w!("TaskbarCreated")));
     }
@@ -1508,6 +1585,7 @@ fn main() {
             flyout: null_mut(),
             acrylic: false,
             history: history::History::load(),
+            update: updater::Status::Idle,
             view: ui::View::Main,
             targets: Vec::new(),
             hover: None,

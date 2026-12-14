@@ -38,3 +38,14 @@ now = Teď
 details = Podrobnosti
 back = Zpět
 pinned = Připnuto na hlavní panel
+
+# Updates ("{}" is a version number)
+version = Verze {}
+check_updates = Zkontrolovat aktualizace
+checking = Kontroluje se…
+up_to_date = Máte nejnovější verzi
+update_available = Je k dispozici verze {}
+update = Aktualizovat
+downloading = Stahování…
+check_failed = Aktualizace se nepodařilo zkontrolovat
+update_failed = Aktualizace se nezdařila

@@ -45,6 +45,8 @@ strings! {
     tip_reading, no_devices, refresh, quit, settings, start_with_windows, devices, alerts, show,
     alert_low, alert_critical, off, history, no_history, time_left, time_full, unit_d, unit_h,
     unit_min, hours_ago, now, details, back, pinned,
+    version, check_updates, checking, up_to_date, update_available, update, downloading,
+    check_failed, update_failed,
 }
 
 fn parse(text: &'static str) -> HashMap<String, &'static str> {

@@ -38,3 +38,14 @@ now = 现在
 details = 详细信息
 back = 返回
 pinned = 已固定到任务栏
+
+# Updates ("{}" is a version number)
+version = 版本 {}
+check_updates = 检查更新
+checking = 正在检查…
+up_to_date = 已是最新版本
+update_available = 版本 {} 可用
+update = 更新
+downloading = 正在下载…
+check_failed = 无法检查更新
+update_failed = 更新失败

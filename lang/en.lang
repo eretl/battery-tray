@@ -38,3 +38,14 @@ now = Now
 details = Details
 back = Back
 pinned = Pinned to the taskbar
+
+# Updates ("{}" is a version number)
+version = Version {}
+check_updates = Check for updates
+checking = Checking…
+up_to_date = You're up to date
+update_available = Version {} is available
+update = Update
+downloading = Downloading…
+check_failed = Couldn't check for updates
+update_failed = Update failed

@@ -62,11 +62,18 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 
 [Run]
 Filename: "{app}\BatteryTray.exe"; Description: "{cm:LaunchProgram,Battery Tray}"; Flags: nowait postinstall skipifsilent
+; The app's updater runs the setup silently with /UPDATE=1: start the new version afterwards.
+Filename: "{app}\BatteryTray.exe"; Flags: nowait; Check: IsAppUpdate
 
 [UninstallRun]
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM BatteryTray.exe"; Flags: runhidden; RunOnceId: "StopApp"
 
 [Code]
+function IsAppUpdate: Boolean;
+begin
+  Result := ExpandConstant('{param:UPDATE|0}') = '1';
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   // The app can turn on "Start with Windows" itself: remove that entry too. Settings

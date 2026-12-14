@@ -677,8 +677,10 @@ const CHART_H: f32 = 188.0;
 
 /// Logical height of the settings view listing `devices` devices.
 pub fn settings_height(devices: usize) -> f32 {
-    HEADER_H + STARTUP_H + SUBHEAD_H + list_h(devices.min(max_rows()), DEVICE_H) + 12.0
+    HEADER_H + STARTUP_H + SUBHEAD_H + list_h(devices.min(max_rows()), DEVICE_H) + 8.0 + ABOUT_H + 12.0
 }
+
+const ABOUT_H: f32 = 64.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum View {
@@ -703,6 +705,8 @@ pub enum Action {
     Show(usize),
     /// Open the details view of `readings[i]`.
     Details(usize),
+    /// Check for updates, or install the update found.
+    Update,
 }
 
 /// A clickable/focusable element, in physical px.
@@ -747,6 +751,7 @@ pub struct FlyoutModel<'a> {
     pub history: &'a [crate::history::Sample],
     /// Current time, Unix seconds.
     pub now: u64,
+    pub update: &'a crate::updater::Status,
 }
 
 pub struct FlyoutOut {
@@ -1025,7 +1030,7 @@ fn render_settings(c: &mut Canvas, s: f32, t: &Theme, m: &FlyoutModel, tg: &mut 
     // Devices
     c.text(&fo.semibold, 14.0 * s, x + 4.0 * s, y + 24.0 * s, tr.devices, t.text);
     y += SUBHEAD_H * s;
-    scroll_list(c, s, t, tg, y, m.readings.len(), DEVICE_H, m.scroll, |i, c, y, tg| {
+    let list = scroll_list(c, s, t, tg, y, m.readings.len(), DEVICE_H, m.scroll, |i, c, y, tg| {
         let r = &m.readings[i];
         let dh = DEVICE_H * s;
         card(c, t, s, [x, y, cw, dh], false);
@@ -1068,7 +1073,64 @@ fn render_settings(c: &mut Canvas, s: f32, t: &Theme, m: &FlyoutModel, tg: &mut 
         subtle(c, t, inner, 3.0 * s, (hover, press));
         c.text(&fo.regular, 14.0 * s, combo[0] + 12.0 * s, row_cy + 5.0 * s, &value, if on { t.text } else { t.text2 });
         c.glyph('\u{E70D}', 12.0 * s, combo[0] + combo[2] - 16.0 * s, row_cy, t.text2);
-    })
+    });
+
+    // About: version, update status and the update button.
+    use crate::updater::Status;
+    let ay = list.1[1] + 8.0 * s;
+    let ah = ABOUT_H * s;
+    card(c, t, s, [x, ay, cw, ah], false);
+    let cy = ay + ah / 2.0;
+    c.glyph('\u{E946}', 16.0 * s, x + 26.0 * s, cy, t.text);
+    let (label, primary, busy) = match m.update {
+        Status::Available(_) => (tr.update, true, false),
+        Status::Checking => (tr.checking, false, true),
+        Status::Downloading => (tr.downloading, false, true),
+        _ => (tr.check_updates, false, false),
+    };
+    let right = x + cw - 16.0 * s;
+    let bw = (measure(&fo.regular, 14.0 * s, label) + 24.0 * s).min(cw * 0.5);
+    let b = [right - bw, cy - 16.0 * s, bw, 32.0 * s];
+    let (hover, press) = tg.push(b, 4.0 * s, Action::Update);
+    if primary {
+        // WinUI AccentButton.
+        c.rect(b[0], b[1], b[2], b[3], 4.0 * s, t.accent);
+        if hover || press {
+            c.rect(b[0], b[1], b[2], b[3], 4.0 * s, [t.on_accent[0], t.on_accent[1], t.on_accent[2], if press { 0.2 } else { 0.1 }]);
+        }
+    } else {
+        c.rect(b[0], b[1], b[2], b[3], 4.0 * s, t.card_stroke);
+        let inner = [b[0] + s, b[1] + s, b[2] - 2.0 * s, b[3] - 2.0 * s];
+        c.rect(inner[0], inner[1], inner[2], inner[3], 3.0 * s, t.card);
+        if !busy {
+            subtle(c, t, inner, 3.0 * s, (hover, press));
+        }
+    }
+    let text = ellipsize(&fo.regular, 14.0 * s, label, bw - 16.0 * s);
+    let tw = measure(&fo.regular, 14.0 * s, &text);
+    let fg = if primary { t.on_accent } else if busy { t.text2 } else { t.text };
+    c.text(&fo.regular, 14.0 * s, b[0] + (bw - tw) / 2.0, cy + 5.0 * s, &text, fg);
+
+    let tx = x + 52.0 * s;
+    let max = b[0] - tx - 12.0 * s;
+    let version = tr.version.replace("{}", crate::updater::CURRENT);
+    let status = match m.update {
+        Status::UpToDate => Some((tr.up_to_date.to_string(), t.text2)),
+        Status::Available(r) => Some((tr.update_available.replace("{}", &r.version), t.accent)),
+        Status::Failed => Some((tr.check_failed.to_string(), t.critical)),
+        Status::InstallFailed => Some((tr.update_failed.to_string(), t.critical)),
+        _ => None,
+    };
+    match status {
+        Some((st, col)) => {
+            c.text(&fo.regular, 14.0 * s, tx, cy - 3.0 * s, &ellipsize(&fo.regular, 14.0 * s, &version, max), t.text);
+            c.text(&fo.regular, 12.0 * s, tx, cy + 15.0 * s, &ellipsize(&fo.regular, 12.0 * s, &st, max), col);
+        }
+        None => {
+            c.text(&fo.regular, 14.0 * s, tx, cy + 5.0 * s, &ellipsize(&fo.regular, 14.0 * s, &version, max), t.text);
+        }
+    }
+    list
 }
 
 // ----------------------------------------------------------------- menu ---

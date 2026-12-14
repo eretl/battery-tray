@@ -44,6 +44,8 @@ jobs:
           # Language files are built in; this folder lets users add or edit translations.
           Copy-Item -Recurse lang "$dir/lang"
           Compress-Archive -Path "$dir/*" -DestinationPath "$dir.zip" -Force
+          # The bare exe is what a portable copy's updater downloads.
+          Copy-Item target/release/battery-tray.exe dist/BatteryTray.exe
 
       - name: Install Inno Setup
         shell: pwsh
@@ -61,7 +63,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: BatteryTray-portable
-          path: dist/*-portable.zip
+          path: |
+            dist/*-portable.zip
+            dist/BatteryTray.exe
 
       - uses: actions/upload-artifact@v4
         with:
@@ -86,4 +90,5 @@ jobs:
           files: |
             dist/*-portable.zip
             dist/*-setup.exe
+            dist/BatteryTray.exe
           generate_release_notes: true
