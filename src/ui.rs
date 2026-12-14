@@ -1035,3 +1035,78 @@ fn render_settings(c: &mut Canvas, s: f32, t: &Theme, m: &FlyoutModel, tg: &mut 
         c.text(&fo.regular, 12.0 * s, lx, cy + 4.5 * s, &label, t.text);
     })
 }
+
+// ----------------------------------------------------------------- menu ---
+
+const MENU_PAD: f32 = 4.0;
+const MENU_ITEM_H: f32 = 32.0;
+const MENU_SEP_H: f32 = 9.0;
+
+fn menu_text_x(items: &[crate::menu::Item]) -> f32 {
+    // Icon / check column only when some item uses it.
+    if items.iter().any(|i| i.glyph.is_some()) { 44.0 } else { 40.0 }
+}
+
+/// Logical size of a menu with these items.
+pub fn menu_size(items: &[crate::menu::Item]) -> (f32, f32) {
+    let fo = fonts();
+    let text_w = items.iter().map(|i| measure(&fo.regular, 14.0, &i.label)).fold(0.0, f32::max);
+    let h: f32 = items.iter().map(|i| if i.id == 0 { MENU_SEP_H } else { MENU_ITEM_H }).sum();
+    ((menu_text_x(items) + text_w + 28.0).max(120.0), h + 2.0 * MENU_PAD)
+}
+
+/// Logical y of the centre of item `k`, from the menu's top.
+pub fn menu_item_center(items: &[crate::menu::Item], k: usize) -> f32 {
+    let before: f32 = items[..k].iter().map(|i| if i.id == 0 { MENU_SEP_H } else { MENU_ITEM_H }).sum();
+    MENU_PAD + before + MENU_ITEM_H / 2.0
+}
+
+/// WinUI MenuFlyout: items with optional Fluent icon, a check mark on `checked`, hover
+/// highlight. Returns each item's rect (physical px).
+pub fn render_menu(
+    c: &mut Canvas,
+    s: f32,
+    t: &Theme,
+    acrylic: bool,
+    items: &[crate::menu::Item],
+    checked: Option<u32>,
+    hover: Option<usize>,
+) -> Vec<[f32; 4]> {
+    if !acrylic {
+        c.fill(t.fallback_bg);
+    } else if t.tint[3] > 0.0 {
+        c.fill(t.tint);
+    }
+    let fo = fonts();
+    let w = c.w as f32;
+    let tx = menu_text_x(items) * s;
+    let mut y = MENU_PAD * s;
+    let mut rows = Vec::new();
+    for (k, it) in items.iter().enumerate() {
+        if it.id == 0 {
+            let h = MENU_SEP_H * s;
+            rows.push([0.0, y, w, h]);
+            c.rect(0.0, y + (h / 2.0).floor(), w, s.max(1.0), 0.0, t.divider);
+            y += h;
+            continue;
+        }
+        let h = MENU_ITEM_H * s;
+        let r = [4.0 * s, y + 2.0 * s, w - 8.0 * s, h - 4.0 * s];
+        rows.push([0.0, y, w, h]);
+        if hover == Some(k) {
+            c.rect(r[0], r[1], r[2], r[3], 4.0 * s, t.hover);
+        }
+        let cy = y + h / 2.0;
+        if checked == Some(it.id) {
+            // Selection indicator: accent pill (as in WinUI list selection) + check mark.
+            c.rect(r[0], cy - 8.0 * s, 3.0 * s, 16.0 * s, 1.5 * s, t.accent);
+            c.glyph('\u{E73E}', 12.0 * s, 22.0 * s, cy, t.text);
+        } else if let Some(g) = it.glyph {
+            c.glyph(g, 16.0 * s, 24.0 * s, cy, t.text);
+        }
+        let label = ellipsize(&fo.regular, 14.0 * s, &it.label, w - tx - 16.0 * s);
+        c.text(&fo.regular, 14.0 * s, tx, cy + 5.0 * s, &label, t.text);
+        y += h;
+    }
+    rows
+}

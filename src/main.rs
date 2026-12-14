@@ -7,6 +7,7 @@
 
 mod devices;
 mod i18n;
+mod menu;
 mod tray;
 mod ui;
 
@@ -46,6 +47,7 @@ const DEVCHANGE_TIMER: usize = 2;
 const ANIM_TIMER: usize = 3;
 const CMD_REFRESH: u32 = 1;
 const CMD_QUIT: u32 = 2;
+const CMD_SETTINGS: u32 = 3;
 
 static MSG_HWND: AtomicIsize = AtomicIsize::new(0);
 /// `--test-alert`: pretend the first device is at 9 % in the first readings.
@@ -250,12 +252,24 @@ fn choose_alert_level(hwnd: HWND, i: usize) {
     .flatten() else {
         return;
     };
-    let labels: Vec<String> =
-        ALERT_CHOICES.iter().map(|&l| if l == 0 { i18n::tr().off.to_string() } else { format!("{l}%") }).collect();
-    let items: Vec<(u32, &str)> = ALERT_CHOICES.iter().zip(&labels).map(|(&l, t)| (l as u32 + 1, t.as_str())).collect();
-    let mut p = POINT { x: rect[0] as i32, y: (rect[1] + rect[3]) as i32 };
+    let items: Vec<menu::Item> = ALERT_CHOICES
+        .iter()
+        .map(|&l| {
+            let label = if l == 0 { i18n::tr().off.to_string() } else { format!("{l}%") };
+            menu::Item::new(l as u32 + 1, &label, None)
+        })
+        .collect();
+    let mut p = POINT { x: rect[0] as i32, y: rect[1] as i32 };
     unsafe { ClientToScreen(hwnd, &mut p) };
-    let cmd = tray::popup_menu(hwnd, p.x, p.y, &items, Some(current as u32 + 1), false);
+    let button = RECT { left: p.x, top: p.y, right: p.x + rect[2] as i32, bottom: p.y + rect[3] as i32 };
+    let Some((dark, theme, keyboard)) = with_app(|a| {
+        let (dark, t) = flyout_theme(&a.theme);
+        (dark, t, a.focus_visible)
+    }) else {
+        return;
+    };
+    let cmd = menu::show(hwnd, menu::Place::Over(button), items, Some(current as u32 + 1), dark, theme, keyboard);
+    unsafe { InvalidateRect(hwnd, null_mut(), 0) };
     if cmd == 0 {
         return;
     }
@@ -611,26 +625,34 @@ fn paint_flyout(hwnd: HWND) {
         });
 
         if let Some(pixels) = pixels {
-            let mut bmi: BITMAPINFO = std::mem::zeroed();
-            bmi.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
-            bmi.bmiHeader.biWidth = w;
-            bmi.bmiHeader.biHeight = -h;
-            bmi.bmiHeader.biPlanes = 1;
-            bmi.bmiHeader.biBitCount = 32;
-            bmi.bmiHeader.biCompression = BI_RGB as _;
-            let mut bits = null_mut();
-            let dib = CreateDIBSection(hdc, &bmi, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
-            if !dib.is_null() {
-                std::ptr::copy_nonoverlapping(pixels.as_ptr(), bits as *mut u8, pixels.len());
-                let mem = CreateCompatibleDC(hdc);
-                let old = SelectObject(mem, dib);
-                BitBlt(hdc, 0, 0, w, h, mem, 0, 0, SRCCOPY);
-                SelectObject(mem, old);
-                DeleteDC(mem);
-                DeleteObject(dib);
-            }
+            blit_bgra(hdc, w, h, &pixels);
         }
         EndPaint(hwnd, &ps);
+    }
+}
+
+/// Copies premultiplied BGRA pixels to `hdc` at (0, 0).
+pub fn blit_bgra(hdc: HDC, w: i32, h: i32, pixels: &[u8]) {
+    unsafe {
+        let mut bmi: BITMAPINFO = std::mem::zeroed();
+        bmi.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+        bmi.bmiHeader.biWidth = w;
+        bmi.bmiHeader.biHeight = -h;
+        bmi.bmiHeader.biPlanes = 1;
+        bmi.bmiHeader.biBitCount = 32;
+        bmi.bmiHeader.biCompression = BI_RGB as _;
+        let mut bits = null_mut();
+        let dib = CreateDIBSection(hdc, &bmi, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+        if dib.is_null() {
+            return;
+        }
+        std::ptr::copy_nonoverlapping(pixels.as_ptr(), bits as *mut u8, pixels.len());
+        let mem = CreateCompatibleDC(hdc);
+        let old = SelectObject(mem, dib);
+        BitBlt(hdc, 0, 0, w, h, mem, 0, 0, SRCCOPY);
+        SelectObject(mem, old);
+        DeleteDC(mem);
+        DeleteObject(dib);
     }
 }
 
@@ -1045,8 +1067,22 @@ unsafe extern "system" fn app_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     WM_CONTEXTMENU => {
                         let x = (wparam & 0xFFFF) as i16 as i32;
                         let y = ((wparam >> 16) & 0xFFFF) as i16 as i32;
-                        match tray::context_menu(hwnd, x, y, &[(CMD_REFRESH, i18n::tr().refresh), (0, ""), (CMD_QUIT, i18n::tr().quit)]) {
+                        let tr = i18n::tr();
+                        let items = vec![
+                            menu::Item::new(CMD_REFRESH, tr.refresh, Some('\u{E72C}')),
+                            menu::Item::new(CMD_SETTINGS, tr.settings, Some('\u{E713}')),
+                            menu::Item::separator(),
+                            menu::Item::new(CMD_QUIT, tr.quit, Some('\u{E8BB}')),
+                        ];
+                        let Some((dark, theme)) = with_app(|a| flyout_theme(&a.theme)) else { return 0 };
+                        match menu::show(hwnd, menu::Place::Point { x, y, above: true }, items, None, dark, theme, false) {
                             CMD_REFRESH => request_refresh(true),
+                            CMD_SETTINGS => {
+                                toggle_flyout(uid, false);
+                                if let Some(f) = with_app(|a| a.flyout).filter(|f| !f.is_null()) {
+                                    perform(f, ui::Action::OpenSettings);
+                                }
+                            }
                             CMD_QUIT => PostQuitMessage(0),
                             _ => {}
                         }
@@ -1085,8 +1121,7 @@ unsafe extern "system" fn app_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 })
                 .flatten();
                 if let Some(f) = flyout {
-                    tray::enable_dark_menus();
-                    let dark = th.taskbar_dark as i32;
+                                let dark = th.taskbar_dark as i32;
                     DwmSetWindowAttribute(f, DWMWA_USE_IMMERSIVE_DARK_MODE as _, &dark as *const i32 as _, 4);
                     InvalidateRect(f, null_mut(), 0);
                 }
@@ -1174,6 +1209,7 @@ fn main() {
     let test_flyout = args.iter().any(|a| a == "--flyout");
     let test_keyboard = args.iter().any(|a| a == "--keyboard");
     let test_settings = args.iter().any(|a| a == "--settings");
+    let test_menu = args.iter().any(|a| a == "--tray-menu");
     let test_alert = args.iter().any(|a| a == "--test-alert");
     // Keep the autostart entry pointing at this exe if it was moved.
     if startup_enabled() {
@@ -1186,7 +1222,6 @@ fn main() {
             return;
         }
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        tray::enable_dark_menus();
         let _ = TASKBAR_CREATED.set(RegisterWindowMessageW(w!("TaskbarCreated")));
     }
 
@@ -1273,6 +1308,12 @@ fn main() {
     with_app(update_tray);
 
     TEST_ALERT.store(test_alert, Ordering::SeqCst);
+    if test_menu {
+        // As if the tray icon was right-clicked near the bottom-right corner.
+        let (x, y) = unsafe { (GetSystemMetrics(SM_CXSCREEN) - 220, GetSystemMetrics(SM_CYSCREEN) - 40) };
+        let lp = (WM_CONTEXTMENU as isize) | (1 << 16);
+        unsafe { PostMessageW(hwnd, WM_APP_TRAY, (x as usize) | ((y as usize) << 16), lp) };
+    }
     if test_flyout || test_keyboard || test_settings {
         // Anchor above the bottom-right corner of the primary work area.
         unsafe {
