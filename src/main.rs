@@ -369,16 +369,20 @@ fn relayout_flyout(hwnd: HWND, rows: usize) {
         if let Some(title) = with_app(|a| flyout_title(a)) {
             SetWindowTextW(hwnd, title.as_ptr());
         }
-        if with_app(|a| a.anim.is_some()) == Some(true) {
-            InvalidateRect(hwnd, null_mut(), 0);
-            return;
-        }
         let dpi = GetDpiForWindow(hwnd);
         let (w, h) = flyout_size(rows, dpi);
         let mut r: RECT = std::mem::zeroed();
         GetWindowRect(hwnd, &mut r);
-        if r.bottom - r.top != h {
-            SetWindowPos(hwnd, null_mut(), r.left, r.bottom - h, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+        let dh = h - (r.bottom - r.top);
+        if dh != 0 {
+            // Grow/shrink upwards, keeping the bottom edge; shift a running slide-in too.
+            with_app(|a| {
+                if let Some((_, from, to)) = a.anim.as_mut() {
+                    *from -= dh;
+                    *to -= dh;
+                }
+            });
+            SetWindowPos(hwnd, null_mut(), r.left, r.top - dh, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
         }
         InvalidateRect(hwnd, null_mut(), 0);
     }
