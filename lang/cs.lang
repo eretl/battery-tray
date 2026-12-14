@@ -22,3 +22,14 @@ show = Zobrazit
 alert_low = Baterie je slabá.
 alert_critical = Baterie je téměř vybitá. Brzy ji nabijte.
 off = Vypnuto
+
+# Battery history ("{}" is a duration or a number of hours)
+history = Posledních 24 hodin
+no_history = Graf se vyplní během používání baterie.
+time_left = Zbývá asi {}
+time_full = Nabito za {}
+unit_d = d
+unit_h = h
+unit_min = min
+hours_ago = před {} h
+now = Teď

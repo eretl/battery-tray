@@ -22,3 +22,14 @@ show = Anzeigen
 alert_low = Akku schwach.
 alert_critical = Der Akku ist fast leer. Bitte bald aufladen.
 off = Aus
+
+# Battery history ("{}" is a duration or a number of hours)
+history = Letzte 24 Stunden
+no_history = Das Diagramm füllt sich, während der Akku genutzt wird.
+time_left = Noch etwa {}
+time_full = Voll in {}
+unit_d = Tg.
+unit_h = Std.
+unit_min = Min.
+hours_ago = vor {} Std.
+now = Jetzt

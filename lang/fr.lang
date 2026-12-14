@@ -22,3 +22,14 @@ show = Afficher
 alert_low = Batterie faible.
 alert_critical = La batterie est presque vide. Rechargez-la bientôt.
 off = Désactivé
+
+# Battery history ("{}" is a duration or a number of hours)
+history = Dernières 24 heures
+no_history = Le graphique se remplit à mesure que la batterie est utilisée.
+time_left = Environ {} restantes
+time_full = Pleine dans {}
+unit_d = j
+unit_h = h
+unit_min = min
+hours_ago = il y a {} h
+now = Maintenant

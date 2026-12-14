@@ -11,7 +11,7 @@ mod logitech;
 mod steelseries;
 mod valve;
 
-pub use valve::probe as probe_valve;
+pub use valve::{probe as probe_valve, probe_vendor};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct State {
@@ -80,3 +80,4 @@ pub fn providers() -> Vec<Box<dyn Provider>> {
 pub fn poll_all(providers: &mut [Box<dyn Provider>], live: bool) -> Vec<Reading> {
     providers.iter_mut().flat_map(|p| p.poll(live)).collect()
 }
+

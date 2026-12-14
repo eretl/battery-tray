@@ -6,6 +6,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod devices;
+mod history;
 mod i18n;
 mod menu;
 mod tray;
@@ -94,6 +95,7 @@ struct App {
     max_scroll: f32,
     list_band: [f32; 2],
     closed_at: Instant,
+    history: history::History,
     anim: Option<(Instant, i32, i32)>, // start, from y, to y
 }
 
@@ -437,6 +439,7 @@ fn flyout_size(a: &App, dpi: u32) -> (i32, i32) {
     let h = match a.view {
         ui::View::Main => ui::main_height(a.readings.iter().filter(|r| !a.hidden.contains(&r.name)).count()),
         ui::View::Settings => ui::settings_height(a.readings.len()),
+        ui::View::Details(_) => ui::details_height(),
     };
     ((ui::FLYOUT_W * s).round() as i32, (h * s).round() as i32)
 }
@@ -599,6 +602,12 @@ fn paint_flyout(hwnd: HWND) {
                 tr.reading.to_string()
             };
             let mut c = ui::Canvas::new(w as usize, h as usize);
+            let estimates: Vec<Option<String>> =
+                a.readings.iter().map(|r| r.state.and_then(|_| history::estimate_text(&a.history, &r.name))).collect();
+            let samples = match a.view {
+                ui::View::Details(i) => a.readings.get(i).map_or(&[][..], |r| a.history.samples(&r.name)),
+                _ => &[],
+            };
             let model = ui::FlyoutModel {
                 view: a.view,
                 readings: &a.readings,
@@ -612,6 +621,9 @@ fn paint_flyout(hwnd: HWND) {
                 pressed: a.pressed,
                 focus: if a.focus_visible { a.focus } else { None },
                 scroll: a.scroll,
+                estimates: &estimates,
+                history: samples,
+                now: history::now(),
             };
             let out = ui::render_flyout(&mut c, s, &t, a.acrylic, &model);
             a.targets = out.targets;
@@ -659,7 +671,8 @@ pub fn blit_bgra(hdc: HDC, w: i32, h: i32, pixels: &[u8]) {
 fn target_at(a: &App, lparam: LPARAM) -> Option<usize> {
     let x = (lparam & 0xFFFF) as i16 as f32;
     let y = ((lparam >> 16) & 0xFFFF) as i16 as f32;
-    a.targets.iter().position(|t| t.hit(x, y))
+    // Last match = drawn last = on top (a row's details button over the row).
+    a.targets.iter().rposition(|t| t.hit(x, y))
 }
 
 /// `visible`: show "Refreshing…" (user-initiated); device events refresh quietly.
@@ -679,20 +692,29 @@ fn perform(hwnd: HWND, action: ui::Action) {
     let mut relayout = false;
     match action {
         Refresh => request_refresh(true),
-        OpenSettings | Back => {
+        OpenSettings | Back | Details(_) => {
             with_app(|a| {
-                let to_settings = action == OpenSettings;
-                a.view = if to_settings { ui::View::Settings } else { ui::View::Main };
-                a.scroll = 0.0;
+                let from = a.view;
+                a.view = match action {
+                    OpenSettings => ui::View::Settings,
+                    Details(i) => ui::View::Details(i),
+                    _ => ui::View::Main,
+                };
+                if !matches!(from, ui::View::Details(_)) {
+                    a.scroll = 0.0; // coming back from details keeps the list where it was
+                }
                 a.hover = None;
                 a.pressed = None;
-                // Keep keyboard users on a sensible control: back button / gear button.
-                a.focus = a.focus_visible.then(|| {
-                    if to_settings {
-                        0
-                    } else {
-                        a.readings.iter().filter(|r| !a.hidden.contains(&r.name)).count()
+                // Keep keyboard users on a sensible control: the back button, or the
+                // control that opened the page. Main view targets: per visible device a
+                // row and a details button, then gear and refresh.
+                let visible: Vec<usize> = (0..a.readings.len()).filter(|&k| !a.hidden.contains(&a.readings[k].name)).collect();
+                a.focus = a.focus_visible.then(|| match (a.view, from) {
+                    (ui::View::Main, ui::View::Details(i)) => {
+                        visible.iter().position(|&k| k == i).map_or(0, |p| 2 * p + 1)
                     }
+                    (ui::View::Main, _) => 2 * visible.len(),
+                    _ => 0,
                 });
             });
             relayout = true;
@@ -779,7 +801,7 @@ fn flyout_key(hwnd: HWND, vk: u16) -> bool {
         let count = a.targets.len().max(1);
         let cur = a.focus;
         let next = |d: isize| Some(cur.map_or(if d > 0 { 0 } else { count - 1 }, |c| (c as isize + d).rem_euclid(count as isize) as usize));
-        let settings = a.view == ui::View::Settings;
+        let settings = a.view != ui::View::Main;
         match vk {
             VK_ESCAPE | VK_BACK if settings => return Do::Run(ui::Action::Back),
             VK_LEFT if alt && settings => return Do::Run(ui::Action::Back),
@@ -1042,6 +1064,7 @@ unsafe extern "system" fn app_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     a.refreshing = false;
                     a.updated = now_hhmm();
                     a.theme = read_theme(); // fallback in case a theme message was missed
+                    a.history.record(&a.readings);
                     update_tray(a);
                     check_alerts(a);
                     a.flyout
@@ -1200,9 +1223,14 @@ fn main() {
         }
         return;
     }
-    if args.iter().any(|a| a == "--probe-valve") {
-        let report = devices::probe_valve();
-        let path = std::env::current_dir().unwrap_or_default().join("valve-probe.txt");
+    let probe_vid = args.iter().position(|a| a == "--probe-hid").and_then(|i| args.get(i + 1)).and_then(|v| u16::from_str_radix(v, 16).ok());
+    if args.iter().any(|a| a == "--probe-valve") || probe_vid.is_some() {
+        let report = match probe_vid {
+            Some(vid) => devices::probe_vendor(vid),
+            None => devices::probe_valve(),
+        };
+        let name = if probe_vid.is_some() { "hid-probe.txt" } else { "valve-probe.txt" };
+        let path = std::env::current_dir().unwrap_or_default().join(name);
         let _ = std::fs::write(&path, &report);
         println!("{report}\nSaved to {}", path.display());
         return;
@@ -1299,6 +1327,7 @@ fn main() {
             theme: read_theme(),
             flyout: null_mut(),
             acrylic: false,
+            history: history::History::load(),
             view: ui::View::Main,
             targets: Vec::new(),
             hover: None,

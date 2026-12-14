@@ -122,16 +122,21 @@ impl Provider for Valve {
 /// `--probe-valve`: lists Valve HID collections and records a few seconds of their
 /// reports, for adding support for controllers whose format isn't known yet.
 pub fn probe() -> String {
+    probe_vendor(VALVE)
+}
+
+/// `--probe-hid <VID>`: the same for any vendor.
+pub fn probe_vendor(vid: u16) -> String {
     use std::fmt::Write;
-    let mut out = String::from("Battery Tray: Valve device probe\n\n");
+    let mut out = format!("Battery Tray: HID probe for vendor {vid:04X}\n\n");
     HidApi::disable_device_discovery();
     let Ok(mut api) = HidApi::new() else { return out + "hidapi failed to initialise\n" };
-    if api.add_devices(VALVE, 0).is_err() {
+    if api.add_devices(vid, 0).is_err() {
         return out + "enumeration failed\n";
     }
-    let infos: Vec<_> = api.device_list().filter(|d| d.vendor_id() == VALVE).cloned().collect();
+    let infos: Vec<_> = api.device_list().filter(|d| d.vendor_id() == vid).cloned().collect();
     if infos.is_empty() {
-        return out + "No Valve (VID 28DE) HID devices found. Is the controller or its dongle plugged in and on?\n";
+        return out + &format!("No HID devices with vendor ID {vid:04X} found. Is the device plugged in and on?\n");
     }
     let mut devs = Vec::new();
     for (i, d) in infos.iter().enumerate() {

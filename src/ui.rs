@@ -666,6 +666,14 @@ pub fn main_height(rows: usize) -> f32 {
     HEADER_H + list_h(rows.clamp(1, max_rows()), ROW_H) + 12.0 + FOOTER_H
 }
 
+/// Logical height of the details view.
+pub fn details_height() -> f32 {
+    HEADER_H + SUMMARY_H + 8.0 + CHART_H + 12.0
+}
+
+const SUMMARY_H: f32 = 72.0;
+const CHART_H: f32 = 188.0;
+
 /// Logical height of the settings view listing `devices` devices.
 pub fn settings_height(devices: usize) -> f32 {
     HEADER_H + STARTUP_H + SUBHEAD_H + list_h(devices.min(max_rows()), DEVICE_H) + 12.0
@@ -675,6 +683,8 @@ pub fn settings_height(devices: usize) -> f32 {
 pub enum View {
     Main,
     Settings,
+    /// Battery details and history of `readings[i]`.
+    Details(usize),
 }
 
 /// What a click (or Enter/Space on the focused target) does.
@@ -690,6 +700,8 @@ pub enum Action {
     Alerts(usize),
     /// Toggle whether `readings[i]` is shown.
     Show(usize),
+    /// Open the details view of `readings[i]`.
+    Details(usize),
 }
 
 /// A clickable/focusable element, in physical px.
@@ -728,6 +740,12 @@ pub struct FlyoutModel<'a> {
     pub focus: Option<usize>,
     /// Scroll offset of the device list, logical px.
     pub scroll: f32,
+    /// Time-left text per reading ("About 9 h left").
+    pub estimates: &'a [Option<String>],
+    /// History of the device in the details view.
+    pub history: &'a [crate::history::Sample],
+    /// Current time, Unix seconds.
+    pub now: u64,
 }
 
 pub struct FlyoutOut {
@@ -846,6 +864,7 @@ pub fn render_flyout(c: &mut Canvas, s: f32, t: &Theme, acrylic: bool, m: &Flyou
     let (max_scroll, list_band) = match m.view {
         View::Main => render_main(c, s, t, m, &mut tg),
         View::Settings => render_settings(c, s, t, m, &mut tg),
+        View::Details(i) => render_details(c, s, t, m, i, &mut tg),
     };
     // WinUI focus visual: 2 px outer + 1 px inner stroke around the control.
     if let Some(f) = m.focus.and_then(|i| tg.list.get(i)) {
@@ -885,7 +904,7 @@ fn render_main(c: &mut Canvas, s: f32, t: &Theme, m: &FlyoutModel, tg: &mut Targ
             c.glyph(kind_glyph(r.kind), 20.0 * s, x + 28.0 * s, y + 30.0 * s, if online { t.text } else { t.text3 });
 
             let tx = x + 56.0 * s;
-            let right = x + cw - 16.0 * s;
+            let right = x + cw - 52.0 * s;
             let name = ellipsize(&fo.regular, 14.0 * s, &r.name, right - tx - 64.0 * s);
             c.text(&fo.regular, 14.0 * s, tx, y + 27.0 * s, &name, if online { t.text } else { t.text2 });
 
@@ -915,7 +934,12 @@ fn render_main(c: &mut Canvas, s: f32, t: &Theme, m: &FlyoutModel, tg: &mut Targ
                     } else {
                         tr.on_battery
                     };
-                    c.text(&fo.regular, 12.0 * s, sx, y + 45.0 * s, label, t.text2);
+                    let label = match m.estimates.get(i).and_then(|e| e.as_deref()) {
+                        Some(e) => format!("{label} · {e}"),
+                        None => label.to_string(),
+                    };
+                    let label = ellipsize(&fo.regular, 12.0 * s, &label, right - sx);
+                    c.text(&fo.regular, 12.0 * s, sx, y + 45.0 * s, &label, t.text2);
 
                     // WinUI ProgressBar: 1 px track, 3 px rounded indicator.
                     let by = y + 56.0 * s;
@@ -929,6 +953,12 @@ fn render_main(c: &mut Canvas, s: f32, t: &Theme, m: &FlyoutModel, tg: &mut Targ
                     c.text(&fo.regular, 12.0 * s, tx, y + 45.0 * s, tr.not_connected, t.text3);
                 }
             }
+
+            // Details button (like a Settings card's chevron).
+            let b = [x + cw - 44.0 * s, y + (rh - 36.0 * s) / 2.0, 36.0 * s, 36.0 * s];
+            let st = tg.push(b, 4.0 * s, Action::Details(i));
+            subtle(c, t, b, 4.0 * s, st);
+            c.glyph('\u{E76C}', 12.0 * s, b[0] + 18.0 * s, b[1] + 18.0 * s, t.text2);
         });
     }
 
@@ -1109,4 +1139,137 @@ pub fn render_menu(
         y += h;
     }
     rows
+}
+
+/// Thick polyline as quads with round joints.
+fn polyline(c: &mut Canvas, pts: &[(f32, f32)], width: f32, col: Rgba) {
+    let r = width / 2.0;
+    for w in pts.windows(2) {
+        let ((x0, y0), (x1, y1)) = (w[0], w[1]);
+        let (dx, dy) = (x1 - x0, y1 - y0);
+        let len = (dx * dx + dy * dy).sqrt().max(1e-3);
+        let (nx, ny) = (-dy / len * r, dx / len * r);
+        c.poly(&[(x0 + nx, y0 + ny), (x1 + nx, y1 + ny), (x1 - nx, y1 - ny), (x0 - nx, y0 - ny)], col, false);
+    }
+    for &(x, y) in pts {
+        c.rect(x - r, y - r, width, width, r, col);
+    }
+}
+
+fn render_details(c: &mut Canvas, s: f32, t: &Theme, m: &FlyoutModel, i: usize, tg: &mut Targets) -> (f32, [f32; 2]) {
+    let fo = fonts();
+    let tr = crate::i18n::tr();
+    let w = c.w as f32;
+    let Some(r) = m.readings.get(i) else { return (0.0, [0.0, 0.0]) };
+
+    // Header: back button + device name.
+    let back = [8.0 * s, 8.0 * s, 36.0 * s, 36.0 * s];
+    let st = tg.push(back, 4.0 * s, Action::Back);
+    subtle(c, t, back, 4.0 * s, st);
+    c.glyph('\u{E72B}', 16.0 * s, back[0] + 18.0 * s, back[1] + 18.0 * s, t.text);
+    let title = ellipsize(&fo.semibold, 14.0 * s, &r.name, w - 68.0 * s);
+    c.text(&fo.semibold, 14.0 * s, 52.0 * s, 32.0 * s, &title, t.text);
+
+    let x = 12.0 * s;
+    let cw = w - 24.0 * s;
+    let mut y = HEADER_H * s;
+
+    // Summary: icon, big percentage, state and estimate.
+    let sh = SUMMARY_H * s;
+    card(c, t, s, [x, y, cw, sh], false);
+    let online = r.state.is_some();
+    c.glyph(kind_glyph(r.kind), 24.0 * s, x + 32.0 * s, y + sh / 2.0, if online { t.text } else { t.text3 });
+    let tx = x + 64.0 * s;
+    match r.state {
+        Some(st) => {
+            let pct = format!("{}%", st.level);
+            c.text(&fo.semibold, 28.0 * s, tx, y + 46.0 * s, &pct, t.text);
+            let px = tx + measure(&fo.semibold, 28.0 * s, &pct) + 16.0 * s;
+            let state = if st.charging { tr.charging } else if st.level <= 20 { tr.low } else { tr.on_battery };
+            let est = m.estimates.get(i).and_then(|e| e.as_deref());
+            let right = x + cw - 16.0 * s;
+            let line1 = ellipsize(&fo.regular, 14.0 * s, state, right - px);
+            if let Some(e) = est {
+                c.text(&fo.regular, 14.0 * s, px, y + 32.0 * s, &line1, t.text);
+                c.text(&fo.regular, 12.0 * s, px, y + 51.0 * s, &ellipsize(&fo.regular, 12.0 * s, e, right - px), t.text2);
+            } else {
+                c.text(&fo.regular, 14.0 * s, px, y + 41.0 * s, &line1, t.text);
+            }
+        }
+        None => {
+            c.text(&fo.regular, 14.0 * s, tx, y + sh / 2.0 + 5.0 * s, tr.not_connected, t.text2);
+        }
+    }
+    y += sh + 8.0 * s;
+
+    // History chart: last 24 h, 0–100 %, gridlines at 0/50/100, breaks at gaps.
+    let chh = CHART_H * s;
+    card(c, t, s, [x, y, cw, chh], false);
+    c.text(&fo.semibold, 14.0 * s, x + 16.0 * s, y + 28.0 * s, tr.history, t.text);
+    let label_w = measure(&fo.regular, 12.0 * s, "100%");
+    let gx0 = x + 16.0 * s + label_w + 8.0 * s;
+    let gx1 = x + cw - 16.0 * s;
+    let gy0 = y + 48.0 * s;
+    let gy1 = y + chh - 36.0 * s;
+    for (lvl, label) in [(100.0, "100%"), (50.0, "50%"), (0.0, "0%")] {
+        let gy = gy1 - (gy1 - gy0) * lvl / 100.0;
+        c.rect(gx0, gy, gx1 - gx0, s.max(1.0), 0.0, t.divider);
+        c.text_right(&fo.regular, 12.0 * s, gx0 - 8.0 * s, gy + 4.0 * s, label, t.text3);
+    }
+    let span = 24 * 3600;
+    let t0 = m.now.saturating_sub(span);
+    for (k, hours) in [(0.0, 24), (0.5, 12)] {
+        let lx = gx0 + (gx1 - gx0) * k;
+        let label = tr.hours_ago.replace("{}", &hours.to_string());
+        let lw = measure(&fo.regular, 12.0 * s, &label);
+        let lx = if k == 0.0 { lx } else { lx - lw / 2.0 };
+        c.text(&fo.regular, 12.0 * s, lx, gy1 + 20.0 * s, &label, t.text3);
+    }
+    c.text_right(&fo.regular, 12.0 * s, gx1, gy1 + 20.0 * s, tr.now, t.text3);
+
+    let pos = |smp: &crate::history::Sample| {
+        let k = (smp.t.saturating_sub(t0)) as f32 / span as f32;
+        (gx0 + (gx1 - gx0) * k.clamp(0.0, 1.0), gy1 - (gy1 - gy0) * smp.level as f32 / 100.0)
+    };
+    // Split into runs without gaps; include the sample just before the window so the
+    // line starts at the left edge.
+    let first = m.history.iter().rposition(|smp| smp.t < t0).unwrap_or(0);
+    let pts = &m.history[first..];
+    let mut runs: Vec<Vec<crate::history::Sample>> = Vec::new();
+    for (k, smp) in pts.iter().enumerate() {
+        if k == 0 || smp.t - pts[k - 1].t > crate::history::GAP {
+            runs.push(Vec::new());
+        }
+        runs.last_mut().unwrap().push(*smp);
+    }
+    // A connected device's line runs on to "now".
+    if let (Some(run), Some(st)) = (runs.last_mut(), r.state) {
+        if run.last().is_some_and(|l| m.now - l.t <= crate::history::GAP) {
+            run.push(crate::history::Sample { t: m.now, level: st.level, charging: st.charging });
+        }
+    }
+    let drawn = runs.iter().any(|run| run.len() > 1 && run.last().unwrap().t >= t0);
+    if !drawn {
+        let msg = ellipsize(&fo.regular, 12.0 * s, tr.no_history, gx1 - gx0 - 16.0 * s);
+        let mw = measure(&fo.regular, 12.0 * s, &msg);
+        c.text(&fo.regular, 12.0 * s, (gx0 + gx1 - mw) / 2.0, (gy0 + gy1) / 2.0 + 4.0 * s, &msg, t.text2);
+    }
+    let fill = [t.accent[0], t.accent[1], t.accent[2], 0.22];
+    for run in runs.iter().filter(|run| run.len() > 1) {
+        // Step-free line through samples; area below it.
+        let line: Vec<(f32, f32)> = run.iter().map(pos).collect();
+        let mut area = line.clone();
+        area.push((line.last().unwrap().0, gy1));
+        area.push((line[0].0, gy1));
+        c.poly(&area, fill, false);
+        polyline(c, &line, 2.0 * s, t.accent);
+        // Charging stretches: bolt markers above the line where charging starts.
+        for (k, smp) in run.iter().enumerate() {
+            if smp.charging && (k == 0 || !run[k - 1].charging) && smp.t >= t0 {
+                let (px, py) = pos(smp);
+                c.bolt(px - 3.5 * s, (py - 16.0 * s).max(gy0 - 8.0 * s), 7.0 * s, 11.0 * s, t.text, 0.0);
+            }
+        }
+    }
+    (0.0, [0.0, 0.0])
 }
