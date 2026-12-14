@@ -598,6 +598,24 @@ pub fn tray_icon(n: usize, kind: Option<Kind>, state: Option<State>, t: &Theme) 
     c.to_rgba()
 }
 
+/// The application icon (Explorer, Task Manager, notifications): a green battery with a
+/// lightning bolt, drawn on an `n`×`n` canvas.
+pub fn app_icon(n: usize) -> Vec<u8> {
+    let mut c = Canvas::new(n, n);
+    let u = n as f32 / 32.0;
+    // Battery lying on its side: body + terminal nub.
+    let (bx, by, bw, bh) = (1.5 * u, 7.0 * u, 26.0 * u, 18.0 * u);
+    let r = 4.0 * u;
+    let edge = (1.0 * u).max(1.0);
+    c.rect(bx + bw - 0.5 * u, 12.0 * u, 3.5 * u, 8.0 * u, 1.5 * u, rgb(0x5C6670, 1.0)); // nub
+    c.rect(bx, by, bw, bh, r, rgb(0x0E5A2A, 1.0)); // outline, visible on light backgrounds
+    c.rect(bx + edge, by + edge, bw - 2.0 * edge, bh - 2.0 * edge, r - edge, rgb(0x2FB45A, 1.0));
+    // Lighter top half for a little depth.
+    c.rect(bx + edge, by + edge, bw - 2.0 * edge, (bh - 2.0 * edge) * 0.5, r - edge, rgb(0x5FD47F, 0.55));
+    c.bolt(9.0 * u, 8.5 * u, 11.0 * u, 15.0 * u, rgb(0xFFFFFF, 1.0), 0.0);
+    c.to_rgba()
+}
+
 fn rect_pts(x: f32, y: f32, w: f32, h: f32) -> Vec<(f32, f32)> {
     vec![(x, y), (x + w, y), (x + w, y + h), (x, y + h)]
 }

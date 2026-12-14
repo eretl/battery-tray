@@ -1099,6 +1099,14 @@ fn main() {
         }
         return;
     }
+    // Developer aid: write the app icon as raw RGBA files (see assets/make-icon.py).
+    if let Some(i) = args.iter().position(|a| a == "--render-app-icon") {
+        let dir = args.get(i + 1).cloned().unwrap_or_else(|| ".".into());
+        for n in [16usize, 20, 24, 32, 40, 48, 64, 256] {
+            let _ = std::fs::write(format!("{dir}/app_{n}.rgba"), ui::app_icon(n));
+        }
+        return;
+    }
     if args.iter().any(|a| a == "--print") {
         for r in devices::poll_all(&mut devices::providers(), true) {
             println!("{}", describe(&r));
@@ -1130,6 +1138,7 @@ fn main() {
         wc.cbSize = size_of::<WNDCLASSEXW>() as u32;
         wc.hInstance = hinst;
         wc.hCursor = LoadCursorW(null_mut(), IDC_ARROW);
+        wc.hIcon = LoadIconW(hinst, 1 as _); // app icon resource (build.rs)
         wc.lpfnWndProc = Some(app_proc);
         wc.lpszClassName = w!("BatteryTrayMsg");
         RegisterClassExW(&wc);
