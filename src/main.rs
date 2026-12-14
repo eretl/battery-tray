@@ -71,7 +71,8 @@ struct App {
     refresh_tx: Sender<()>,
     pinned: Vec<String>,
     hidden: Vec<String>,
-    no_alerts: Vec<String>,
+    /// Low-battery alert level per device (0 = off); others use DEFAULT_ALERT.
+    alert_levels: Vec<(String, u8)>,
     startup: bool,
     /// Lowest alert threshold already notified per device (reset when charging/recovered).
     alerted: std::collections::HashMap<String, u8>,
@@ -212,6 +213,63 @@ fn set_startup(on: bool) {
             RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN_KEY, w!("BatteryTray"));
         }
     }
+}
+
+/// Alert level used for devices without their own setting.
+const DEFAULT_ALERT: u8 = 20;
+const ALERT_CHOICES: [u8; 8] = [0, 10, 15, 20, 25, 30, 40, 50];
+
+/// "AlertLevels": lines of "name<TAB>level". Devices from the older "NoAlerts" list are off.
+fn load_alert_levels() -> Vec<(String, u8)> {
+    let mut v: Vec<(String, u8)> = load_list("AlertLevels")
+        .iter()
+        .filter_map(|l| {
+            let (n, lv) = l.rsplit_once('\t')?;
+            Some((n.to_string(), lv.parse().ok()?))
+        })
+        .collect();
+    for n in load_list("NoAlerts") {
+        if !v.iter().any(|(m, _)| *m == n) {
+            v.push((n, 0));
+        }
+    }
+    v
+}
+
+fn alert_level(a: &App, name: &str) -> u8 {
+    a.alert_levels.iter().find(|(n, _)| n == name).map_or(DEFAULT_ALERT, |&(_, l)| l)
+}
+
+/// Opens the alert-level menu under the device's alert button and stores the choice.
+fn choose_alert_level(hwnd: HWND, i: usize) {
+    let Some((name, current, rect)) = with_app(|a| {
+        let name = a.readings.get(i)?.name.clone();
+        let rect = a.targets.iter().find(|t| t.action == ui::Action::Alerts(i))?.rect;
+        Some((name.clone(), alert_level(a, &name), rect))
+    })
+    .flatten() else {
+        return;
+    };
+    let labels: Vec<String> =
+        ALERT_CHOICES.iter().map(|&l| if l == 0 { i18n::tr().off.to_string() } else { format!("{l}%") }).collect();
+    let items: Vec<(u32, &str)> = ALERT_CHOICES.iter().zip(&labels).map(|(&l, t)| (l as u32 + 1, t.as_str())).collect();
+    let mut p = POINT { x: rect[0] as i32, y: (rect[1] + rect[3]) as i32 };
+    unsafe { ClientToScreen(hwnd, &mut p) };
+    let cmd = tray::popup_menu(hwnd, p.x, p.y, &items, Some(current as u32 + 1), false);
+    if cmd == 0 {
+        return;
+    }
+    let level = (cmd - 1) as u8;
+    with_app(|a| {
+        a.alert_levels.retain(|(n, _)| *n != name);
+        if level != DEFAULT_ALERT {
+            a.alert_levels.push((name.clone(), level));
+        }
+        let lines: Vec<String> = a.alert_levels.iter().map(|(n, l)| format!("{n}\t{l}")).collect();
+        save_list("AlertLevels", &lines);
+        save_list("NoAlerts", &[]);
+        a.alerted.remove(&name); // re-evaluate against the new level
+    });
 }
 
 fn toggle_name(list: &mut Vec<String>, name: &str) {
@@ -533,7 +591,8 @@ fn paint_flyout(hwnd: HWND) {
                 status: &status,
                 pinned: &a.pinned,
                 hidden: &a.hidden,
-                no_alerts: &a.no_alerts,
+                alert_levels: &a.alert_levels,
+                default_alert: DEFAULT_ALERT,
                 startup: a.startup,
                 hover: a.hover,
                 pressed: a.pressed,
@@ -616,17 +675,14 @@ fn perform(hwnd: HWND, action: ui::Action) {
             });
             relayout = true;
         }
-        Pin(i) | Alerts(i) | Show(i) => {
+        Alerts(i) => choose_alert_level(hwnd, i),
+        Pin(i) | Show(i) => {
             with_app(|a| {
                 let Some(name) = a.readings.get(i).map(|r| r.name.clone()) else { return };
                 match action {
                     Pin(_) => {
                         toggle_name(&mut a.pinned, &name);
                         save_list("Pinned", &a.pinned);
-                    }
-                    Alerts(_) => {
-                        toggle_name(&mut a.no_alerts, &name);
-                        save_list("NoAlerts", &a.no_alerts);
                     }
                     _ => {
                         toggle_name(&mut a.hidden, &name);
@@ -864,35 +920,37 @@ unsafe extern "system" fn flyout_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
     }
 }
 
-/// Windows notification when a device drops to 20 % and again at 10 % (once each per
-/// discharge), unless alerts are turned off for it in settings.
+/// Windows notification when a device drops to its alert level (20 % by default) and again
+/// at half that level, once each per discharge. Level 0 turns alerts off for a device.
 fn check_alerts(a: &mut App) {
     let mut fire = Vec::new();
     for r in &a.readings {
         let Some(st) = r.state else { continue };
-        if st.charging || st.level > 25 {
+        let level = alert_level(a, &r.name);
+        if st.charging || level == 0 || st.level > level + 5 {
             a.alerted.remove(&r.name);
             continue;
         }
-        let threshold = match st.level {
-            0..=10 => 10,
-            11..=20 => 20,
-            _ => continue,
+        let critical = level / 2;
+        let threshold = if st.level <= critical && critical >= 5 {
+            critical
+        } else if st.level <= level {
+            level
+        } else {
+            continue;
         };
         let done = a.alerted.get(&r.name).copied().unwrap_or(u8::MAX);
         if threshold < done {
             a.alerted.insert(r.name.clone(), threshold);
-            if !a.no_alerts.contains(&r.name) {
-                fire.push((r.clone(), st, threshold));
-            }
+            fire.push((r.clone(), st, threshold < level));
         }
     }
     let Some(icon) = a.trays.first() else { return };
     let size = unsafe { GetSystemMetrics(SM_CXICON) }.max(32);
     let t = tray_theme(&a.theme);
-    for (r, st, threshold) in fire {
+    for (r, st, critical) in fire {
         let tr = i18n::tr();
-        let body = if threshold <= 10 { tr.alert_critical } else { tr.alert_low };
+        let body = if critical { tr.alert_critical } else { tr.alert_low };
         let px = ui::tray_icon(size as usize, Some(r.kind), Some(st), &t);
         icon.icon.balloon(&format!("{}: {}%", r.name, st.level), body, Some((&px, size)));
     }
@@ -1193,7 +1251,7 @@ fn main() {
             refresh_tx,
             pinned: load_list("Pinned"),
             hidden: load_list("Hidden"),
-            no_alerts: load_list("NoAlerts"),
+            alert_levels: load_alert_levels(),
             startup: startup_enabled(),
             alerted: Default::default(),
             theme: read_theme(),

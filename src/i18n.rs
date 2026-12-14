@@ -24,6 +24,7 @@ pub struct Strings {
     pub show: &'static str,
     pub alert_low: &'static str,
     pub alert_critical: &'static str,
+    pub off: &'static str,
 }
 
 const EN: Strings = Strings {
@@ -47,6 +48,7 @@ const EN: Strings = Strings {
     show: "Show",
     alert_low: "Battery is low.",
     alert_critical: "Battery is almost empty. Charge it soon.",
+    off: "Off",
 };
 
 const CS: Strings = Strings {
@@ -70,6 +72,7 @@ const CS: Strings = Strings {
     show: "Zobrazit",
     alert_low: "Baterie je slabá.",
     alert_critical: "Baterie je téměř vybitá. Brzy ji nabijte.",
+    off: "Vypnuto",
 };
 
 const ZH: Strings = Strings {
@@ -93,6 +96,7 @@ const ZH: Strings = Strings {
     show: "显示",
     alert_low: "电量低。",
     alert_critical: "电量即将耗尽，请尽快充电。",
+    off: "关",
 };
 
 const ES: Strings = Strings {
@@ -116,6 +120,7 @@ const ES: Strings = Strings {
     show: "Mostrar",
     alert_low: "Batería baja.",
     alert_critical: "La batería está casi agotada. Cárgala pronto.",
+    off: "Desactivado",
 };
 
 const FR: Strings = Strings {
@@ -139,6 +144,7 @@ const FR: Strings = Strings {
     show: "Afficher",
     alert_low: "Batterie faible.",
     alert_critical: "La batterie est presque vide. Rechargez-la bientôt.",
+    off: "Désactivé",
 };
 
 const DE: Strings = Strings {
@@ -162,6 +168,7 @@ const DE: Strings = Strings {
     show: "Anzeigen",
     alert_low: "Akku schwach.",
     alert_critical: "Der Akku ist fast leer. Bitte bald aufladen.",
+    off: "Aus",
 };
 
 #[link(name = "kernel32")]

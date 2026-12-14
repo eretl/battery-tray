@@ -686,7 +686,7 @@ pub enum Action {
     OpenSettings,
     Back,
     Startup,
-    /// Toggle low-battery alerts for `readings[i]`.
+    /// Choose the low-battery alert level for `readings[i]` (opens a menu).
     Alerts(usize),
     /// Toggle whether `readings[i]` is shown.
     Show(usize),
@@ -717,7 +717,9 @@ pub struct FlyoutModel<'a> {
     pub status: &'a str,
     pub pinned: &'a [String],
     pub hidden: &'a [String],
-    pub no_alerts: &'a [String],
+    /// Alert level per device name (0 = off); devices not listed use the default.
+    pub alert_levels: &'a [(String, u8)],
+    pub default_alert: u8,
     pub startup: bool,
     /// Indices into the returned targets (from the previous paint).
     pub hover: Option<usize>,
@@ -1001,22 +1003,35 @@ fn render_settings(c: &mut Canvas, s: f32, t: &Theme, m: &FlyoutModel, tg: &mut 
         let name = ellipsize(&fo.regular, 14.0 * s, &r.name, cw - 64.0 * s);
         c.text(&fo.regular, 14.0 * s, x + 52.0 * s, y + 27.0 * s, &name, if online { t.text } else { t.text2 });
 
-        // Two labelled toggles: low-battery alerts, show in the list.
         let half = (cw - 52.0 * s) / 2.0;
-        let items = [
-            (Action::Alerts(i), tr.alerts, !m.no_alerts.contains(&r.name)),
-            (Action::Show(i), tr.show, !m.hidden.contains(&r.name)),
-        ];
-        for (k, (action, label, on)) in items.into_iter().enumerate() {
-            let gx = x + 46.0 * s + k as f32 * half;
-            let area = [gx, y + 42.0 * s, half - 4.0 * s, 34.0 * s];
-            let (hover, press) = tg.push(area, 4.0 * s, action);
-            subtle(c, t, area, 4.0 * s, (hover, press));
-            let cy = area[1] + area[3] / 2.0;
-            toggle(c, t, s, gx + 6.0 * s, cy, on, false);
-            let lx = gx + 54.0 * s;
-            let label = ellipsize(&fo.regular, 12.0 * s, label, area[0] + area[2] - lx - 4.0 * s);
-            c.text(&fo.regular, 12.0 * s, lx, cy + 4.5 * s, &label, t.text);
-        }
+
+        // Alert level: a WinUI ComboBox-like button that opens a menu of levels.
+        let level = m.alert_levels.iter().find(|(n, _)| *n == r.name).map_or(m.default_alert, |&(_, l)| l);
+        let gx = x + 46.0 * s;
+        let area = [gx + 4.0 * s, y + 46.0 * s, half - 12.0 * s, 28.0 * s];
+        let (hover, press) = tg.push(area, 4.0 * s, Action::Alerts(i));
+        c.rect(area[0], area[1], area[2], area[3], 4.0 * s, t.card_stroke);
+        c.rect(area[0] + s, area[1] + s, area[2] - 2.0 * s, area[3] - 2.0 * s, 3.0 * s, t.card);
+        subtle(c, t, [area[0] + s, area[1] + s, area[2] - 2.0 * s, area[3] - 2.0 * s], 3.0 * s, (hover, press));
+        let cy = area[1] + area[3] / 2.0;
+        let on = level > 0;
+        c.glyph(if on { '\u{EA8F}' } else { '\u{E7ED}' }, 14.0 * s, area[0] + 16.0 * s, cy, if on { t.text } else { t.text3 });
+        let value = if on { format!("{level}%") } else { tr.off.to_string() };
+        let vx = area[0] + 30.0 * s;
+        let chevron_x = area[0] + area[2] - 14.0 * s;
+        let label = ellipsize(&fo.regular, 12.0 * s, &format!("{} {}", tr.alerts, value), chevron_x - vx - 8.0 * s);
+        c.text(&fo.regular, 12.0 * s, vx, cy + 4.5 * s, &label, if on { t.text } else { t.text2 });
+        c.glyph('\u{E70D}', 10.0 * s, chevron_x, cy, t.text2);
+
+        // Show in the list: labelled toggle.
+        let gx = x + 46.0 * s + half;
+        let area = [gx, y + 42.0 * s, half - 4.0 * s, 34.0 * s];
+        let (hover, press) = tg.push(area, 4.0 * s, Action::Show(i));
+        subtle(c, t, area, 4.0 * s, (hover, press));
+        let cy = area[1] + area[3] / 2.0;
+        toggle(c, t, s, gx + 6.0 * s, cy, !m.hidden.contains(&r.name), false);
+        let lx = gx + 54.0 * s;
+        let label = ellipsize(&fo.regular, 12.0 * s, tr.show, area[0] + area[2] - lx - 4.0 * s);
+        c.text(&fo.regular, 12.0 * s, lx, cy + 4.5 * s, &label, t.text);
     })
 }

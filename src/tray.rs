@@ -186,6 +186,12 @@ impl Drop for NotifyIcon {
 
 /// Right-click menu. Returns the chosen command id (0 = none).
 pub fn context_menu(hwnd: HWND, x: i32, y: i32, items: &[(u32, &str)]) -> u32 {
+    popup_menu(hwnd, x, y, items, None, true)
+}
+
+/// Popup menu at (x, y): opening upwards (`above`) or downwards, with an optional
+/// radio-style check on `checked`. Returns the chosen command id (0 = none).
+pub fn popup_menu(hwnd: HWND, x: i32, y: i32, items: &[(u32, &str)], checked: Option<u32>, above: bool) -> u32 {
     unsafe {
         let menu = CreatePopupMenu();
         for &(id, text) in items {
@@ -193,11 +199,13 @@ pub fn context_menu(hwnd: HWND, x: i32, y: i32, items: &[(u32, &str)]) -> u32 {
                 AppendMenuW(menu, MF_SEPARATOR, 0, null_mut());
             } else {
                 let w: Vec<u16> = text.encode_utf16().chain([0]).collect();
-                AppendMenuW(menu, MF_STRING, id as usize, w.as_ptr());
+                let flags = MF_STRING | if checked == Some(id) { MF_CHECKED } else { 0 };
+                AppendMenuW(menu, flags, id as usize, w.as_ptr());
             }
         }
         SetForegroundWindow(hwnd);
-        let cmd = TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN, x, y, hwnd, null_mut());
+        let align = if above { TPM_BOTTOMALIGN } else { TPM_TOPALIGN };
+        let cmd = TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | align, x, y, hwnd, null_mut());
         PostMessageW(hwnd, WM_NULL, 0, 0);
         DestroyMenu(menu);
         cmd as u32
