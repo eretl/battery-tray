@@ -5,6 +5,7 @@
 //! lowest battery). Left-click: WinUI-style flyout. Right-click: Refresh / Quit.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod a11y;
 mod devices;
 mod history;
 mod i18n;
@@ -40,6 +41,10 @@ const LIVE_BT_EVERY: Duration = Duration::from_secs(60);
 
 const WM_APP_READINGS: u32 = WM_APP + 1;
 pub const WM_APP_TRAY: u32 = WM_APP + 2;
+/// Flyout: tell screen readers about focus (wParam 1: and a state/layout change).
+const WM_APP_A11Y: u32 = WM_APP + 3;
+/// Flyout: a screen reader invoked target wParam.
+const WM_APP_A11Y_DO: u32 = WM_APP + 4;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const NIN_SELECT: u32 = WM_USER; // left click on a tray icon
 const NIN_KEYSELECT: u32 = WM_USER + 1; // Enter/Space on a focused tray icon
@@ -747,7 +752,158 @@ fn perform(hwnd: HWND, action: ui::Action) {
     if relayout {
         relayout_flyout(hwnd);
     }
-    unsafe { InvalidateRect(hwnd, null_mut(), 0) };
+    unsafe {
+        InvalidateRect(hwnd, null_mut(), 0);
+        PostMessageW(hwnd, WM_APP_A11Y, 1, 0);
+    }
+}
+
+// -------------------------------------------------------- accessibility ---
+
+const FLYOUT_A11Y: a11y::Provider = a11y::Provider {
+    model: flyout_a11y_model,
+    invoke: |hwnd, i| unsafe {
+        PostMessageW(hwnd, WM_APP_A11Y_DO, i, 0);
+    },
+    select: |hwnd, i| {
+        let ok = with_app(|a| {
+            let ok = i < a.targets.len();
+            if ok {
+                a.focus = Some(i);
+                a.focus_visible = true;
+            }
+            ok
+        });
+        if ok == Some(true) {
+            scroll_focus_into_view(hwnd);
+            unsafe {
+                InvalidateRect(hwnd, null_mut(), 0);
+                PostMessageW(hwnd, WM_APP_A11Y, 0, 0);
+            }
+        }
+    },
+};
+
+/// What screen readers see in the flyout: every target, then static text. Requests can
+/// arrive while the app state is borrowed (e.g. during a Shell_NotifyIcon call, which
+/// dispatches incoming sent messages): then the last snapshot is used.
+fn flyout_a11y_model(hwnd: HWND) -> Option<a11y::Model> {
+    thread_local! {
+        static LAST: RefCell<Option<a11y::Model>> = const { RefCell::new(None) };
+    }
+    match build_flyout_a11y_model(hwnd) {
+        Some(m) => {
+            LAST.with(|l| *l.borrow_mut() = Some(m.clone()));
+            Some(m)
+        }
+        None => LAST.with(|l| l.borrow().clone()),
+    }
+}
+
+fn build_flyout_a11y_model(_hwnd: HWND) -> Option<a11y::Model> {
+    use a11y::*;
+    use ui::Action::*;
+    with_app(|a| {
+        let tr = i18n::tr();
+        let est = |r: &Reading| r.state.and_then(|_| history::estimate_text(&a.history, &r.name));
+        let full = |r: &Reading| match est(r) {
+            Some(e) => format!("{}, {}", describe(r), e),
+            None => describe(r),
+        };
+        let mut items: Vec<Item> = a
+            .targets
+            .iter()
+            .map(|t| {
+                let rect = [t.rect[0] as i32, t.rect[1] as i32, t.rect[2] as i32, t.rect[3] as i32];
+                let reading = |i: usize| a.readings.get(i);
+                let name_of = |i: usize| reading(i).map_or(String::new(), |r| r.name.clone());
+                let mut it = Item { rect, state: STATE_FOCUSABLE, action: Some("Press"), role: ROLE_PUSHBUTTON, ..Default::default() };
+                match t.action {
+                    Pin(i) => {
+                        let pinned = a.pinned.contains(&name_of(i));
+                        it.name = reading(i).map(full).unwrap_or_default();
+                        if pinned {
+                            it.name += &format!(", {}", tr.pinned);
+                            it.state |= STATE_PRESSED;
+                        }
+                        it.description = Some(tr.pin_hint.to_string());
+                    }
+                    Details(i) => it.name = format!("{}: {}", name_of(i), tr.details),
+                    Refresh => it.name = tr.refresh.to_string(),
+                    OpenSettings => it.name = tr.settings.to_string(),
+                    Back => it.name = tr.back.to_string(),
+                    Startup => {
+                        it.name = tr.start_with_windows.to_string();
+                        it.role = ROLE_CHECKBUTTON;
+                        it.action = Some("Toggle");
+                        if a.startup {
+                            it.state |= STATE_CHECKED;
+                        }
+                    }
+                    Alerts(i) => {
+                        let level = alert_level(a, &name_of(i));
+                        it.name = format!("{}: {}", name_of(i), tr.alerts);
+                        it.role = ROLE_COMBOBOX;
+                        it.state |= STATE_HASPOPUP;
+                        it.action = Some("Open");
+                        it.value = Some(if level == 0 { tr.off.to_string() } else { format!("{level}%") });
+                    }
+                    Show(i) => {
+                        it.name = format!("{}: {}", name_of(i), tr.show);
+                        it.role = ROLE_CHECKBUTTON;
+                        it.action = Some("Toggle");
+                        if !a.hidden.contains(&name_of(i)) {
+                            it.state |= STATE_CHECKED;
+                        }
+                    }
+                }
+                // Scrolled out of the list's visible band.
+                if t.rect[1] + t.rect[3] <= t.clip[0] || t.rect[1] >= t.clip[1] {
+                    it.state |= STATE_OFFSCREEN;
+                }
+                it
+            })
+            .collect();
+        let text = |name: String| Item { name, role: ROLE_STATICTEXT, state: STATE_READONLY, ..Default::default() };
+        match a.view {
+            ui::View::Main if a.refreshing => items.push(text(tr.refreshing.to_string())),
+            ui::View::Main if a.have_readings => items.push(text(tr.updated.replace("{}", &a.updated))),
+            ui::View::Details(i) => {
+                if let Some(r) = a.readings.get(i) {
+                    items.push(text(full(r)));
+                    let since = history::now().saturating_sub(24 * 3600);
+                    let day: Vec<_> = a.history.samples(&r.name).iter().filter(|s| s.t >= since).collect();
+                    let graph = match (day.first(), day.last()) {
+                        (Some(f), Some(l)) if day.len() > 1 => {
+                            let lo = day.iter().map(|s| s.level).min().unwrap_or(0);
+                            let hi = day.iter().map(|s| s.level).max().unwrap_or(0);
+                            format!("{}: {}% → {}% ({lo}–{hi}%)", tr.history, f.level, l.level)
+                        }
+                        _ => format!("{}: {}", tr.history, tr.no_history),
+                    };
+                    items.push(Item { name: graph, role: ROLE_GRAPHIC, state: STATE_READONLY, ..Default::default() });
+                }
+            }
+            _ => {}
+        }
+        a11y::Model { role: ROLE_PANE, items, focus: a.focus.filter(|&f| f < a.targets.len()) }
+    })
+}
+
+/// Sends the WinEvents for WM_APP_A11Y (outside any App borrow).
+fn flyout_a11y_events(hwnd: HWND, changed: bool) {
+    unsafe { UpdateWindow(hwnd) }; // lay out the current view first
+    let focus = with_app(|a| a.focus.filter(|&f| f < a.targets.len())).flatten();
+    if changed {
+        a11y::notify(hwnd, a11y::EVENT_REORDER, None);
+    }
+    if let Some(f) = focus {
+        a11y::notify(hwnd, a11y::EVENT_FOCUS, Some(f));
+        if changed {
+            a11y::notify(hwnd, a11y::EVENT_STATECHANGE, Some(f));
+            a11y::notify(hwnd, a11y::EVENT_NAMECHANGE, Some(f));
+        }
+    }
 }
 
 /// Scrolls the device list so the keyboard-focused target is fully visible.
@@ -830,7 +986,10 @@ fn flyout_key(hwnd: HWND, vk: u16) -> bool {
         Do::Nothing => false,
         Do::Redraw => {
             scroll_focus_into_view(hwnd);
-            unsafe { InvalidateRect(hwnd, null_mut(), 0) };
+            unsafe {
+                InvalidateRect(hwnd, null_mut(), 0);
+                PostMessageW(hwnd, WM_APP_A11Y, 0, 0);
+            }
             true
         }
         Do::Run(action) => {
@@ -879,6 +1038,26 @@ unsafe extern "system" fn flyout_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
                 return 0;
             }
             WM_GETDLGCODE => return DLGC_WANTALLKEYS as LRESULT,
+            WM_GETOBJECT => {
+                if let Some(r) = a11y::get_object(hwnd, wparam, lparam, FLYOUT_A11Y) {
+                    return r;
+                }
+            }
+            WM_APP_A11Y => {
+                flyout_a11y_events(hwnd, wparam == 1);
+                return 0;
+            }
+            WM_APP_A11Y_DO => {
+                let action = with_app(|a| {
+                    a.focus = Some(wparam);
+                    a.targets.get(wparam).map(|t| t.action)
+                })
+                .flatten();
+                if let Some(action) = action {
+                    perform(hwnd, action);
+                }
+                return 0;
+            }
             WM_KEYDOWN | WM_SYSKEYDOWN => {
                 if flyout_key(hwnd, wparam as u16) {
                     return 0;
@@ -1188,6 +1367,7 @@ fn register_device_notifications(hwnd: HWND) {
 // ----------------------------------------------------------------- main ---
 
 fn main() {
+    a11y::init_thread();
     // Developer aid: dump tray icons as raw RGBA files into the given folder.
     let args: Vec<String> = std::env::args().collect();
     if let Some(i) = args.iter().position(|a| a == "--render-test") {

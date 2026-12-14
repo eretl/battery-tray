@@ -58,6 +58,48 @@ fn finish(id: u32) {
     with(|s| s.result.get_or_insert(id).to_owned());
 }
 
+const MENU_A11Y: crate::a11y::Provider = crate::a11y::Provider {
+    model: |_| {
+        use crate::a11y::*;
+        with(|st| Model {
+            role: ROLE_MENUPOPUP,
+            items: st
+                .items
+                .iter()
+                .zip(st.rows.iter().chain(std::iter::repeat(&[0.0; 4])))
+                .filter(|(i, _)| i.id != 0)
+                .map(|(i, r)| Item {
+                    name: i.label.clone(),
+                    role: ROLE_MENUITEM,
+                    state: STATE_FOCUSABLE | if st.checked == Some(i.id) { STATE_CHECKED } else { 0 },
+                    action: Some("Execute"),
+                    rect: [r[0] as i32, r[1] as i32, r[2] as i32, r[3] as i32],
+                    ..Default::default()
+                })
+                .collect(),
+            focus: st.hover.map(|h| st.items[..h].iter().filter(|i| i.id != 0).count()),
+        })
+    },
+    invoke: |hwnd, k| {
+        if let Some(id) = with(|st| st.items.iter().filter(|i| i.id != 0).nth(k).map(|i| i.id)).flatten() {
+            finish(id);
+            unsafe { PostMessageW(hwnd, WM_NULL, 0, 0) }; // wake the menu loop
+        }
+    },
+    select: |hwnd, k| {
+        with(|st| st.hover = st.items.iter().enumerate().filter(|(_, i)| i.id != 0).nth(k).map(|(j, _)| j));
+        unsafe { InvalidateRect(hwnd, null_mut(), 0) };
+        notify_focus(hwnd);
+    },
+};
+
+/// Tells screen readers which item is highlighted.
+fn notify_focus(hwnd: HWND) {
+    if let Some(k) = with(|st| st.hover.map(|h| st.items[..h].iter().filter(|i| i.id != 0).count())).flatten() {
+        crate::a11y::notify(hwnd, crate::a11y::EVENT_FOCUS, Some(k));
+    }
+}
+
 /// Where the menu goes (screen px).
 pub enum Place {
     /// Context menu: top-left corner at the point, or bottom-left with `above`.
@@ -178,6 +220,8 @@ pub fn show(
         DwmFlush();
         cloak(0);
         SetTimer(hwnd, 1, 100, None);
+        crate::a11y::notify(hwnd, crate::a11y::EVENT_MENUPOPUPSTART, None);
+        notify_focus(hwnd);
 
         // Modal loop, like TrackPopupMenu.
         let mut msg: MSG = std::mem::zeroed();
@@ -204,6 +248,7 @@ pub fn show(
             DispatchMessageW(&msg);
         }
 
+        crate::a11y::notify(hwnd, crate::a11y::EVENT_MENUPOPUPEND, None);
         cloak(1);
         DestroyWindow(hwnd);
         MENU.with(|m| m.borrow_mut().take()).and_then(|st| st.result).unwrap_or(0)
@@ -239,6 +284,7 @@ fn key(hwnd: HWND, vk: u16) {
     if let Some(i) = new {
         with(|st| st.hover = Some(selectable[i]));
         unsafe { InvalidateRect(hwnd, null_mut(), 0) };
+        notify_focus(hwnd);
     }
 }
 
@@ -255,6 +301,11 @@ unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
             WM_NCHITTEST => return HTCLIENT as LRESULT,
             WM_NCACTIVATE => return DefWindowProcW(hwnd, msg, 1, lparam),
             WM_MOUSEACTIVATE => return MA_NOACTIVATE as LRESULT,
+            WM_GETOBJECT => {
+                if let Some(r) = crate::a11y::get_object(hwnd, wparam, lparam, MENU_A11Y) {
+                    return r;
+                }
+            }
             WM_ACTIVATE if (wparam & 0xFFFF) as u32 == WA_INACTIVE => finish(0),
             WM_ERASEBKGND => return 1,
             WM_PAINT => {

@@ -33,3 +33,8 @@ unit_h = Std.
 unit_min = Min.
 hours_ago = vor {} Std.
 now = Jetzt
+
+# Screen readers
+details = Details
+back = Zurück
+pinned = An die Taskleiste angeheftet

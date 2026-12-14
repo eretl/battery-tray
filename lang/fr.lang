@@ -33,3 +33,8 @@ unit_h = h
 unit_min = min
 hours_ago = il y a {} h
 now = Maintenant
+
+# Screen readers
+details = Détails
+back = Retour
+pinned = Épinglé à la barre des tâches
