@@ -326,6 +326,16 @@ pub fn theme(dark: bool, accent: u32) -> Theme {
 }
 
 /// Windows accent colour, except when the battery is low.
+/// WCAG contrast ratio between two opaque colours.
+pub fn contrast(a: Rgba, b: Rgba) -> f32 {
+    let lum = |c: Rgba| {
+        let f = |v: f32| if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+        0.2126 * f(c[0]) + 0.7152 * f(c[1]) + 0.0722 * f(c[2])
+    };
+    let (la, lb) = (lum(a), lum(b));
+    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+}
+
 pub fn level_color(t: &Theme, s: &State) -> Rgba {
     if s.charging || s.level > 20 {
         t.accent
@@ -433,56 +443,59 @@ pub fn tray_icon(n: usize, kind: Option<Kind>, state: Option<State>, t: &Theme) 
 
     match kind {
         Some(Kind::Mouse) => {
-            outline(&mut c, &[(2.0, 0.0, 12.0, 16.0, 6.0)]);
+            outline(&mut c, &[(0.5, 0.0, 15.0, 16.0, 7.0)]);
             if charging {
-                c.bolt(6.0 * u, 1.5 * u, 4.0 * u, 4.5 * u, ink, 0.0);
+                c.bolt(6.0 * u, 1.3 * u, 4.0 * u, 4.6 * u, ink, 0.0);
             } else {
-                c.rect(7.5 * u, 2.5 * u, sw * u, 2.5 * u, 0.5 * u, ink); // scroll wheel
+                c.rect(7.5 * u, 2.0 * u, sw * u, 3.0 * u, 0.5 * u, ink); // scroll wheel
             }
-            number(&mut c, 3.5, 6.5, 9.0, 6.5);
+            number(&mut c, 2.5, 6.3, 11.0, 7.4);
         }
         Some(Kind::Headset) => {
             // Headband: outline of a tall rounded rect, bottom half removed.
-            outline(&mut c, &[(0.5, 0.0, 15.0, 18.0, 7.5)]);
+            outline(&mut c, &[(0.0, 0.0, 16.0, 18.0, 8.0)]);
             c.poly(&rect_pts(0.0, 9.0 * u, n as f32, 7.0 * u), ink, true);
             // Ear cups (filled, like the Fluent headphone glyph); ⚡ replaces the right one.
-            c.rect(0.0, 8.0 * u, 3.5 * u, 8.0 * u, 1.5 * u, ink);
+            c.rect(0.0, 8.0 * u, 3.6 * u, 8.0 * u, 1.5 * u, ink);
             if charging {
                 c.poly(&rect_pts(12.0 * u, 7.5 * u, 4.0 * u, 8.5 * u), ink, true);
                 c.bolt(11.8 * u, 8.0 * u, 4.2 * u, 8.0 * u, ink, 0.0);
             } else {
-                c.rect(12.5 * u, 8.0 * u, 3.5 * u, 8.0 * u, 1.5 * u, ink);
+                c.rect(12.4 * u, 8.0 * u, 3.6 * u, 8.0 * u, 1.5 * u, ink);
             }
-            number(&mut c, 4.0, 5.5, 8.0, 8.5);
+            number(&mut c, 4.0, 5.2, 8.0, 9.6);
         }
         Some(Kind::Gamepad) => {
             // ⚡ replaces the right grip while charging.
+            let body = (0.0, 0.5, 16.0, 10.5, 5.0);
+            let left = (0.0, 4.0, 6.0, 12.0, 3.0);
+            let right = (10.0, 4.0, 6.0, 12.0, 3.0);
             if charging {
-                outline(&mut c, &[(0.0, 2.5, 16.0, 9.0, 4.5), (0.5, 5.0, 5.5, 10.0, 2.75)]);
-                c.poly(&rect_pts(10.0 * u, 9.5 * u, 6.0 * u, 6.5 * u), ink, true);
-                c.bolt(10.8 * u, 9.6 * u, 4.6 * u, 6.4 * u, ink, 0.0);
+                outline(&mut c, &[body, left]);
+                c.poly(&rect_pts(10.0 * u, 9.0 * u, 6.0 * u, 7.0 * u), ink, true);
+                c.bolt(10.8 * u, 9.2 * u, 4.8 * u, 6.8 * u, ink, 0.0);
             } else {
-                outline(&mut c, &[(0.0, 2.5, 16.0, 9.0, 4.5), (0.5, 5.0, 5.5, 10.0, 2.75), (10.0, 5.0, 5.5, 10.0, 2.75)]);
+                outline(&mut c, &[body, left, right]);
             }
-            number(&mut c, 3.0, 4.5, 10.0, 5.5);
+            number(&mut c, 2.5, 2.2, 11.0, 6.6);
         }
         Some(Kind::Keyboard) => {
-            outline(&mut c, &[(0.0, 2.5, 16.0, 11.0, 2.0)]);
+            outline(&mut c, &[(0.0, 1.0, 16.0, 14.0, 2.5)]);
             if charging {
                 badge(&mut c);
-                number(&mut c, 1.5, 4.0, 7.5, 6.0);
+                number(&mut c, 1.5, 3.0, 7.5, 7.0);
             } else {
-                number(&mut c, 2.0, 4.5, 12.0, 7.0);
+                number(&mut c, 1.5, 3.0, 13.0, 10.0);
             }
         }
         Some(Kind::Bluetooth) | None => {
-            outline(&mut c, &[(0.0, 3.0, 14.0, 10.0, 2.0)]);
-            c.rect(14.0 * u, 6.0 * u, 1.5 * u, 4.0 * u, 0.5 * u, ink);
+            outline(&mut c, &[(0.0, 1.5, 14.5, 13.0, 2.5)]);
+            c.rect(14.5 * u, 5.0 * u, 1.5 * u, 6.0 * u, 0.5 * u, ink);
             if charging {
                 badge(&mut c);
-                number(&mut c, 1.5, 4.5, 7.5, 5.5);
+                number(&mut c, 1.5, 3.5, 7.5, 7.0);
             } else {
-                number(&mut c, 2.0, 5.0, 10.0, 6.0);
+                number(&mut c, 1.5, 3.5, 11.5, 9.0);
             }
         }
     }

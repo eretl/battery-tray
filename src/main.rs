@@ -110,6 +110,9 @@ struct SysTheme {
     /// Accent shades as WinUI uses them: AccentLight2 on dark, AccentDark1 on light.
     accent_on_dark: u32,
     accent_on_light: u32,
+    /// Paler / deeper accent shades (AccentLight3 / AccentDark2) for tray icons.
+    accent_light3: u32,
+    accent_dark2: u32,
 }
 
 impl SysTheme {
@@ -140,16 +143,16 @@ fn read_theme() -> SysTheme {
     } == 0
         && size >= 28;
     let entry = |i: usize| ((pal[i * 4] as u32) << 16) | ((pal[i * 4 + 1] as u32) << 8) | pal[i * 4 + 2] as u32;
-    let (accent_on_dark, accent_on_light) = if ok {
-        (entry(1), entry(4))
+    let (accent_on_dark, accent_on_light, accent_light3, accent_dark2) = if ok {
+        (entry(1), entry(4), entry(0), entry(5))
     } else {
         // AccentColor is stored as 0xAABBGGRR.
         let a = reg_dword(w!("Software\\Microsoft\\Windows\\DWM"), w!("AccentColor"))
             .map(|abgr| ((abgr & 0xFF) << 16) | (abgr & 0xFF00) | ((abgr >> 16) & 0xFF))
             .unwrap_or(0x0078D4);
-        (a, a)
+        (a, a, a, a)
     };
-    SysTheme { taskbar_dark, taskbar_accent, apps_dark, accent_on_dark, accent_on_light }
+    SysTheme { taskbar_dark, taskbar_accent, apps_dark, accent_on_dark, accent_on_light, accent_light3, accent_dark2 }
 }
 
 // ------------------------------------------------------------- pinning ---
@@ -190,10 +193,32 @@ fn describe(r: &Reading) -> String {
     }
 }
 
-/// Theme for tray icons: follows the taskbar's light/dark mode.
+/// Theme for tray icons: follows the taskbar's light/dark mode and tints the icons with
+/// the Windows accent colour (AccentLight2 on dark, AccentLight3 on an accent-coloured
+/// taskbar, AccentDark2 on light), pushed towards white/black only as far as needed to
+/// reach a 4.5:1 contrast ratio against the taskbar.
 fn tray_theme(th: &SysTheme) -> ui::Theme {
     let dark = th.taskbar_dark;
-    ui::theme(dark, th.accent(dark))
+    let mut t = ui::theme(dark, th.accent(dark));
+    let (start, bg) = match (dark, th.taskbar_accent) {
+        (true, true) => (th.accent_light3, th.accent_dark2),
+        (true, false) => (th.accent_on_dark, 0x202020),
+        (false, _) => (th.accent_dark2, 0xF3F3F3),
+    };
+    let target = if dark { [1.0, 1.0, 1.0] } else { [0.0, 0.0, 0.0] };
+    let c0 = ui::rgb(start, 1.0);
+    let bgc = ui::rgb(bg, 1.0);
+    let mut ink = c0;
+    for i in 0..=20 {
+        let k = i as f32 / 20.0;
+        ink = [0, 1, 2, 3].map(|j| if j == 3 { 1.0 } else { c0[j] + (target[j] - c0[j]) * k });
+        if ui::contrast(ink, bgc) >= 4.5 {
+            break;
+        }
+    }
+    t.text = ink;
+    t.text2 = [ink[0], ink[1], ink[2], 0.6];
+    t
 }
 
 struct TrayEntry {
