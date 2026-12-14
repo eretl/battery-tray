@@ -1,205 +1,101 @@
-//! UI strings, chosen from the Windows display language.
+//! UI strings, loaded from language files (`lang/<code>.lang`).
+//!
+//! The files in the repository's `lang` folder are built into the exe. A `lang` folder
+//! next to the exe can add languages or override built-in ones without rebuilding.
+//! Format: `key = value` lines, `#` comments; missing keys fall back to English.
+//! The language follows the Windows display language (e.g. `cs-CZ` → `cs-CZ.lang`, then
+//! `cs.lang`); `BATTERY_TRAY_LANG` overrides it.
 
+use std::collections::HashMap;
 use std::sync::OnceLock;
 
-pub struct Strings {
-    pub battery: &'static str,
-    pub reading: &'static str,
-    pub charging: &'static str,
-    pub low: &'static str,
-    pub on_battery: &'static str,
-    pub not_connected: &'static str,
-    pub refreshing: &'static str,
-    /// `{}` is replaced with the time.
-    pub updated: &'static str,
-    pub pin_hint: &'static str,
-    pub tip_reading: &'static str,
-    pub no_devices: &'static str,
-    pub refresh: &'static str,
-    pub quit: &'static str,
-    pub settings: &'static str,
-    pub start_with_windows: &'static str,
-    pub devices: &'static str,
-    pub alerts: &'static str,
-    pub show: &'static str,
-    pub alert_low: &'static str,
-    pub alert_critical: &'static str,
-    pub off: &'static str,
+/// Built-in languages: (code, file contents).
+const BUILTIN: &[(&str, &str)] = &[
+    ("en", include_str!("../lang/en.lang")),
+    ("cs", include_str!("../lang/cs.lang")),
+    ("de", include_str!("../lang/de.lang")),
+    ("es", include_str!("../lang/es.lang")),
+    ("fr", include_str!("../lang/fr.lang")),
+    ("zh", include_str!("../lang/zh.lang")),
+];
+
+macro_rules! strings {
+    ($($key:ident),* $(,)?) => {
+        /// Every UI string; each field is a key in the language files.
+        pub struct Strings {
+            $(pub $key: &'static str,)*
+        }
+
+        impl Strings {
+            fn from(lang: &HashMap<String, &'static str>, en: &HashMap<String, &'static str>) -> Self {
+                Strings {
+                    $($key: lang
+                        .get(stringify!($key))
+                        .or_else(|| en.get(stringify!($key)))
+                        .copied()
+                        .unwrap_or(stringify!($key)),)*
+                }
+            }
+        }
+    };
 }
 
-const EN: Strings = Strings {
-    battery: "Battery",
-    reading: "Reading devices…",
-    charging: "Charging",
-    low: "Low battery",
-    on_battery: "On battery",
-    not_connected: "Not connected",
-    refreshing: "Refreshing…",
-    updated: "Updated {}",
-    pin_hint: "Click a device to pin it to the taskbar",
-    tip_reading: "Battery: reading…",
-    no_devices: "No devices connected",
-    refresh: "Refresh",
-    quit: "Quit",
-    settings: "Settings",
-    start_with_windows: "Start with Windows",
-    devices: "Devices",
-    alerts: "Alerts",
-    show: "Show",
-    alert_low: "Battery is low.",
-    alert_critical: "Battery is almost empty. Charge it soon.",
-    off: "Off",
-};
+strings! {
+    battery, reading, charging, low, on_battery, not_connected, refreshing, updated, pin_hint,
+    tip_reading, no_devices, refresh, quit, settings, start_with_windows, devices, alerts, show,
+    alert_low, alert_critical, off,
+}
 
-const CS: Strings = Strings {
-    battery: "Baterie",
-    reading: "Načítání zařízení…",
-    charging: "Nabíjí se",
-    low: "Slabá baterie",
-    on_battery: "Na baterii",
-    not_connected: "Nepřipojeno",
-    refreshing: "Obnovování…",
-    updated: "Aktualizováno {}",
-    pin_hint: "Kliknutím připnete zařízení na hlavní panel",
-    tip_reading: "Baterie: načítání…",
-    no_devices: "Žádná připojená zařízení",
-    refresh: "Obnovit",
-    quit: "Ukončit",
-    settings: "Nastavení",
-    start_with_windows: "Spouštět se systémem Windows",
-    devices: "Zařízení",
-    alerts: "Upozornění",
-    show: "Zobrazit",
-    alert_low: "Baterie je slabá.",
-    alert_critical: "Baterie je téměř vybitá. Brzy ji nabijte.",
-    off: "Vypnuto",
-};
+fn parse(text: &'static str) -> HashMap<String, &'static str> {
+    text.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .filter_map(|l| l.split_once('='))
+        .map(|(k, v)| (k.trim().to_string(), v.trim()))
+        .collect()
+}
 
-const ZH: Strings = Strings {
-    battery: "电池",
-    reading: "正在读取设备…",
-    charging: "正在充电",
-    low: "电量低",
-    on_battery: "使用电池",
-    not_connected: "未连接",
-    refreshing: "正在刷新…",
-    updated: "更新于 {}",
-    pin_hint: "单击设备可将其固定到任务栏",
-    tip_reading: "电池：正在读取…",
-    no_devices: "未连接任何设备",
-    refresh: "刷新",
-    quit: "退出",
-    settings: "设置",
-    start_with_windows: "开机时启动",
-    devices: "设备",
-    alerts: "低电量提醒",
-    show: "显示",
-    alert_low: "电量低。",
-    alert_critical: "电量即将耗尽，请尽快充电。",
-    off: "关",
-};
+/// A language file from the `lang` folder next to the exe, if there is one.
+fn external(code: &str) -> Option<&'static str> {
+    let dir = std::env::current_exe().ok()?.parent()?.join("lang");
+    let text = std::fs::read_to_string(dir.join(format!("{code}.lang"))).ok()?;
+    Some(Box::leak(text.into_boxed_str()))
+}
 
-const ES: Strings = Strings {
-    battery: "Batería",
-    reading: "Leyendo dispositivos…",
-    charging: "Cargando",
-    low: "Batería baja",
-    on_battery: "Con batería",
-    not_connected: "No conectado",
-    refreshing: "Actualizando…",
-    updated: "Actualizado a las {}",
-    pin_hint: "Haz clic en un dispositivo para anclarlo",
-    tip_reading: "Batería: leyendo…",
-    no_devices: "No hay dispositivos conectados",
-    refresh: "Actualizar",
-    quit: "Salir",
-    settings: "Configuración",
-    start_with_windows: "Iniciar con Windows",
-    devices: "Dispositivos",
-    alerts: "Avisos",
-    show: "Mostrar",
-    alert_low: "Batería baja.",
-    alert_critical: "La batería está casi agotada. Cárgala pronto.",
-    off: "Desactivado",
-};
-
-const FR: Strings = Strings {
-    battery: "Batterie",
-    reading: "Lecture des appareils…",
-    charging: "En charge",
-    low: "Batterie faible",
-    on_battery: "Sur batterie",
-    not_connected: "Non connecté",
-    refreshing: "Actualisation…",
-    updated: "Mis à jour à {}",
-    pin_hint: "Cliquez sur un appareil pour l’épingler",
-    tip_reading: "Batterie : lecture…",
-    no_devices: "Aucun appareil connecté",
-    refresh: "Actualiser",
-    quit: "Quitter",
-    settings: "Paramètres",
-    start_with_windows: "Lancer au démarrage de Windows",
-    devices: "Appareils",
-    alerts: "Alertes",
-    show: "Afficher",
-    alert_low: "Batterie faible.",
-    alert_critical: "La batterie est presque vide. Rechargez-la bientôt.",
-    off: "Désactivé",
-};
-
-const DE: Strings = Strings {
-    battery: "Akku",
-    reading: "Geräte werden gelesen…",
-    charging: "Wird geladen",
-    low: "Akku schwach",
-    on_battery: "Akkubetrieb",
-    not_connected: "Nicht verbunden",
-    refreshing: "Wird aktualisiert…",
-    updated: "Aktualisiert um {}",
-    pin_hint: "Gerät anklicken, um es an die Taskleiste anzuheften",
-    tip_reading: "Akku: wird gelesen…",
-    no_devices: "Keine Geräte verbunden",
-    refresh: "Aktualisieren",
-    quit: "Beenden",
-    settings: "Einstellungen",
-    start_with_windows: "Mit Windows starten",
-    devices: "Geräte",
-    alerts: "Warnungen",
-    show: "Anzeigen",
-    alert_low: "Akku schwach.",
-    alert_critical: "Der Akku ist fast leer. Bitte bald aufladen.",
-    off: "Aus",
-};
+fn builtin(code: &str) -> Option<&'static str> {
+    BUILTIN.iter().find(|(c, _)| c.eq_ignore_ascii_case(code)).map(|&(_, t)| t)
+}
 
 #[link(name = "kernel32")]
 unsafe extern "system" {
-    fn GetUserDefaultUILanguage() -> u16;
+    fn GetUserDefaultLocaleName(name: *mut u16, len: i32) -> i32;
+    fn GetUserPreferredUILanguages(flags: u32, num: *mut u32, buf: *mut u16, len: *mut u32) -> i32;
 }
 
-/// Strings for the Windows display language (English if it isn't translated).
-/// `BATTERY_TRAY_LANG` (en, cs, zh, es, fr, de) overrides it for testing.
+/// The Windows display language as a BCP 47 tag, e.g. "cs-CZ".
+fn windows_language() -> String {
+    const MUI_LANGUAGE_NAME: u32 = 0x8;
+    let mut num = 0u32;
+    let mut buf = [0u16; 256];
+    let mut len = buf.len() as u32;
+    let ok = unsafe { GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut num, buf.as_mut_ptr(), &mut len) } != 0;
+    let first = if ok { buf.iter().position(|&c| c == 0).unwrap_or(0) } else { 0 };
+    if first > 0 {
+        return String::from_utf16_lossy(&buf[..first]);
+    }
+    let n = unsafe { GetUserDefaultLocaleName(buf.as_mut_ptr(), buf.len() as i32) };
+    String::from_utf16_lossy(&buf[..(n.max(1) - 1) as usize])
+}
+
+/// Strings for the current language.
 pub fn tr() -> &'static Strings {
-    static S: OnceLock<&'static Strings> = OnceLock::new();
+    static S: OnceLock<Strings> = OnceLock::new();
     S.get_or_init(|| {
-        let code = std::env::var("BATTERY_TRAY_LANG").ok().unwrap_or_else(|| {
-            // Primary language id = low 10 bits of the LANGID.
-            match unsafe { GetUserDefaultUILanguage() } & 0x3FF {
-                0x05 => "cs",
-                0x04 => "zh",
-                0x0A => "es",
-                0x0C => "fr",
-                0x07 => "de",
-                _ => "en",
-            }
-            .into()
-        });
-        match code.as_str() {
-            "cs" => &CS,
-            "zh" => &ZH,
-            "es" => &ES,
-            "fr" => &FR,
-            "de" => &DE,
-            _ => &EN,
-        }
+        let tag = std::env::var("BATTERY_TRAY_LANG").ok().filter(|t| !t.is_empty()).unwrap_or_else(windows_language);
+        let primary = tag.split(['-', '_']).next().unwrap_or("en").to_string();
+        let load = |code: &str| external(code).or_else(|| builtin(code));
+        let text = load(&tag).or_else(|| load(&primary)).unwrap_or(BUILTIN[0].1);
+        let en = parse(external("en").unwrap_or(BUILTIN[0].1));
+        Strings::from(&parse(text), &en)
     })
 }

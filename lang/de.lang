@@ -1,0 +1,24 @@
+# Deutsch
+# Battery Tray UI strings. "{}" in "updated" is replaced with the time.
+
+battery = Akku
+reading = Geräte werden gelesen…
+charging = Wird geladen
+low = Akku schwach
+on_battery = Akkubetrieb
+not_connected = Nicht verbunden
+refreshing = Wird aktualisiert…
+updated = Aktualisiert um {}
+pin_hint = Gerät anklicken, um es an die Taskleiste anzuheften
+tip_reading = Akku: wird gelesen…
+no_devices = Keine Geräte verbunden
+refresh = Aktualisieren
+quit = Beenden
+settings = Einstellungen
+start_with_windows = Mit Windows starten
+devices = Geräte
+alerts = Warnungen
+show = Anzeigen
+alert_low = Akku schwach.
+alert_critical = Der Akku ist fast leer. Bitte bald aufladen.
+off = Aus

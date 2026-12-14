@@ -1,0 +1,24 @@
+# Čeština
+# Battery Tray UI strings. "{}" in "updated" is replaced with the time.
+
+battery = Baterie
+reading = Načítání zařízení…
+charging = Nabíjí se
+low = Slabá baterie
+on_battery = Na baterii
+not_connected = Nepřipojeno
+refreshing = Obnovování…
+updated = Aktualizováno {}
+pin_hint = Kliknutím připnete zařízení na hlavní panel
+tip_reading = Baterie: načítání…
+no_devices = Žádná připojená zařízení
+refresh = Obnovit
+quit = Ukončit
+settings = Nastavení
+start_with_windows = Spouštět se systémem Windows
+devices = Zařízení
+alerts = Upozornění
+show = Zobrazit
+alert_low = Baterie je slabá.
+alert_critical = Baterie je téměř vybitá. Brzy ji nabijte.
+off = Vypnuto

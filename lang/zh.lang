@@ -1,0 +1,24 @@
+# 中文（简体）
+# Battery Tray UI strings. "{}" in "updated" is replaced with the time.
+
+battery = 电池
+reading = 正在读取设备…
+charging = 正在充电
+low = 电量低
+on_battery = 使用电池
+not_connected = 未连接
+refreshing = 正在刷新…
+updated = 更新于 {}
+pin_hint = 单击设备可将其固定到任务栏
+tip_reading = 电池：正在读取…
+no_devices = 未连接任何设备
+refresh = 刷新
+quit = 退出
+settings = 设置
+start_with_windows = 开机时启动
+devices = 设备
+alerts = 低电量提醒
+show = 显示
+alert_low = 电量低。
+alert_critical = 电量即将耗尽，请尽快充电。
+off = 关
