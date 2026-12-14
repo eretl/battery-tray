@@ -1200,6 +1200,13 @@ fn main() {
         }
         return;
     }
+    if args.iter().any(|a| a == "--probe-valve") {
+        let report = devices::probe_valve();
+        let path = std::env::current_dir().unwrap_or_default().join("valve-probe.txt");
+        let _ = std::fs::write(&path, &report);
+        println!("{report}\nSaved to {}", path.display());
+        return;
+    }
     if args.iter().any(|a| a == "--print") {
         for r in devices::poll_all(&mut devices::providers(), true) {
             println!("{}", describe(&r));

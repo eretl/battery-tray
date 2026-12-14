@@ -49,7 +49,13 @@ impl Hid {
         api.add_devices(spec.vid, spec.pid).ok()?;
         let info = api
             .device_list()
-            .find(|d| d.interface_number() == spec.interface && d.usage_page() == spec.usage_page && d.usage() == spec.usage)?;
+            .find(|d| {
+                d.vendor_id() == spec.vid
+                    && d.product_id() == spec.pid
+                    && d.interface_number() == spec.interface
+                    && d.usage_page() == spec.usage_page
+                    && d.usage() == spec.usage
+            })?;
         let path = info.path().to_owned();
         let dev = info.open_device(api).ok();
         self.paths[i] = dev.is_some().then_some(path);

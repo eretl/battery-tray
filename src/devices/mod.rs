@@ -9,6 +9,9 @@ mod bluetooth;
 mod hid;
 mod logitech;
 mod steelseries;
+mod valve;
+
+pub use valve::probe as probe_valve;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct State {
@@ -68,6 +71,7 @@ pub const HID_DEVICES: &[hid::HidSpec] = &[
 pub fn providers() -> Vec<Box<dyn Provider>> {
     vec![
         Box::new(hid::Hid::new(HID_DEVICES)),
+        Box::new(valve::Valve::default()), // experimental
         Box::new(bluetooth::Bluetooth::default()),
     ]
 }
