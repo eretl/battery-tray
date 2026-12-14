@@ -1,0 +1,651 @@
+//! Software renderer for the tray icon and the WinUI-style flyout:
+//! antialiased rounded rectangles + text via Segoe UI Variable / Segoe Fluent Icons.
+
+use std::sync::OnceLock;
+
+use ab_glyph::{point, Font, FontVec, PxScale, ScaleFont, VariableFont};
+
+use crate::{Kind, Reading, State};
+
+
+pub type Rgba = [f32; 4]; // straight (non-premultiplied) colour
+
+pub const fn rgb(hex: u32, a: f32) -> Rgba {
+    [
+        ((hex >> 16) & 255) as f32 / 255.0,
+        ((hex >> 8) & 255) as f32 / 255.0,
+        (hex & 255) as f32 / 255.0,
+        a,
+    ]
+}
+
+// ---------------------------------------------------------------- fonts ---
+
+pub struct Fonts {
+    pub regular: FontVec,
+    pub semibold: FontVec,
+    pub icons: Option<FontVec>,
+}
+
+pub fn fonts() -> &'static Fonts {
+    static F: OnceLock<Fonts> = OnceLock::new();
+    F.get_or_init(|| {
+        let load = |names: &[&str]| {
+            names.iter().find_map(|n| {
+                let data = std::fs::read(format!("C:\\Windows\\Fonts\\{n}")).ok()?;
+                FontVec::try_from_vec(data).ok()
+            })
+        };
+        let mut regular = load(&["SegUIVar.ttf", "segoeui.ttf", "arial.ttf"]).expect("no UI font found");
+        regular.set_variation(b"wght", 400.0);
+        regular.set_variation(b"opsz", 10.5);
+        let mut semibold = load(&["SegUIVar.ttf", "seguisb.ttf", "arialbd.ttf"]).expect("no UI font found");
+        semibold.set_variation(b"wght", 600.0);
+        semibold.set_variation(b"opsz", 10.5);
+        let icons = load(&["SegoeIcons.ttf", "segmdl2.ttf"]);
+        Fonts { regular, semibold, icons }
+    })
+}
+
+/// ab_glyph's PxScale is the ascent-descent height; convert from an em size in px.
+fn scale_for(f: &FontVec, size: f32) -> PxScale {
+    PxScale::from(size * f.height_unscaled() / f.units_per_em().unwrap_or(1000.0))
+}
+
+pub fn measure(f: &FontVec, size: f32, s: &str) -> f32 {
+    let sf = f.as_scaled(scale_for(f, size));
+    let mut w = 0.0;
+    let mut prev = None;
+    for ch in s.chars() {
+        let id = sf.glyph_id(ch);
+        if let Some(p) = prev {
+            w += sf.kern(p, id);
+        }
+        w += sf.h_advance(id);
+        prev = Some(id);
+    }
+    w
+}
+
+// --------------------------------------------------------------- canvas ---
+
+pub struct Canvas {
+    pub w: usize,
+    pub h: usize,
+    px: Vec<[f32; 4]>, // premultiplied
+}
+
+impl Canvas {
+    pub fn new(w: usize, h: usize) -> Self {
+        Canvas { w, h, px: vec![[0.0; 4]; w * h] }
+    }
+
+    fn blend(&mut self, x: i32, y: i32, c: Rgba, cov: f32) {
+        if x < 0 || y < 0 || x >= self.w as i32 || y >= self.h as i32 {
+            return;
+        }
+        let a = c[3] * cov.clamp(0.0, 1.0);
+        if a <= 0.0 {
+            return;
+        }
+        let p = &mut self.px[y as usize * self.w + x as usize];
+        for i in 0..3 {
+            p[i] = c[i] * a + p[i] * (1.0 - a);
+        }
+        p[3] = a + p[3] * (1.0 - a);
+    }
+
+    fn erase(&mut self, x: i32, y: i32, cov: f32) {
+        if x < 0 || y < 0 || x >= self.w as i32 || y >= self.h as i32 {
+            return;
+        }
+        let k = 1.0 - cov.clamp(0.0, 1.0);
+        for v in &mut self.px[y as usize * self.w + x as usize] {
+            *v *= k;
+        }
+    }
+
+    /// Antialiased polygon (4x4 supersampled, even-odd). `erase` cuts a hole instead.
+    pub fn poly(&mut self, pts: &[(f32, f32)], c: Rgba, erase: bool) {
+        let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+        for &(x, y) in pts {
+            x0 = x0.min(x);
+            y0 = y0.min(y);
+            x1 = x1.max(x);
+            y1 = y1.max(y);
+        }
+        let inside = |px: f32, py: f32| {
+            let mut ins = false;
+            let mut j = pts.len() - 1;
+            for i in 0..pts.len() {
+                let (xi, yi) = pts[i];
+                let (xj, yj) = pts[j];
+                if (yi > py) != (yj > py) && px < (xj - xi) * (py - yi) / (yj - yi) + xi {
+                    ins = !ins;
+                }
+                j = i;
+            }
+            ins
+        };
+        for py in (y0.floor() as i32)..(y1.ceil() as i32) {
+            for px in (x0.floor() as i32)..(x1.ceil() as i32) {
+                let mut n = 0;
+                for sy in 0..4 {
+                    for sx in 0..4 {
+                        if inside(px as f32 + (sx as f32 + 0.5) / 4.0, py as f32 + (sy as f32 + 0.5) / 4.0) {
+                            n += 1;
+                        }
+                    }
+                }
+                let cov = n as f32 / 16.0;
+                if erase { self.erase(px, py, cov) } else { self.blend(px, py, c, cov) }
+            }
+        }
+    }
+
+    /// Filled lightning bolt in the box (x, y, w, h); `pad` > 0 cuts a hole that much larger.
+    pub fn bolt(&mut self, x: f32, y: f32, w: f32, h: f32, c: Rgba, pad: f32) {
+        const B: [(f32, f32); 6] = [(0.62, 0.0), (0.05, 0.58), (0.45, 0.58), (0.36, 1.0), (0.95, 0.40), (0.55, 0.40)];
+        let at = |p: f32, (bx, by): (f32, f32)| {
+            let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+            let (sx, sy) = ((w + 2.0 * p) / w, (h + 2.0 * p) / h);
+            (cx + (x + bx * w - cx) * sx, cy + (y + by * h - cy) * sy)
+        };
+        if pad > 0.0 {
+            let hole: Vec<_> = B.iter().map(|&q| at(pad, q)).collect();
+            self.poly(&hole, c, true);
+        }
+        let pts: Vec<_> = B.iter().map(|&q| at(0.0, q)).collect();
+        self.poly(&pts, c, false);
+    }
+
+    /// Antialiased rounded-rectangle stroke of thickness `t`, drawn inside the box.
+    pub fn ring(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, t: f32, c: Rgba) {
+        let r = r.min(w / 2.0).min(h / 2.0);
+        let (cx, cy, hw, hh) = (x + w / 2.0, y + h / 2.0, w / 2.0 - r, h / 2.0 - r);
+        for py in (y.floor() as i32)..(y + h).ceil() as i32 {
+            for px in (x.floor() as i32)..(x + w).ceil() as i32 {
+                let qx = (px as f32 + 0.5 - cx).abs() - hw;
+                let qy = (py as f32 + 0.5 - cy).abs() - hh;
+                let d = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt() + qx.max(qy).min(0.0) - r;
+                let cov = (0.5 - d).clamp(0.0, 1.0) * (0.5 + d + t).clamp(0.0, 1.0);
+                self.blend(px, py, c, cov);
+            }
+        }
+    }
+
+    pub fn fill(&mut self, c: Rgba) {
+        let w = self.w as f32;
+        let h = self.h as f32;
+        self.rect(0.0, 0.0, w, h, 0.0, c);
+    }
+
+    /// Antialiased rounded rectangle (signed-distance coverage).
+    pub fn rect(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, c: Rgba) {
+        if w <= 0.0 || h <= 0.0 {
+            return;
+        }
+        let r = r.min(w / 2.0).min(h / 2.0);
+        let (cx, cy, hw, hh) = (x + w / 2.0, y + h / 2.0, w / 2.0 - r, h / 2.0 - r);
+        for py in (y.floor() as i32)..(y + h).ceil() as i32 {
+            for px in (x.floor() as i32)..(x + w).ceil() as i32 {
+                let qx = (px as f32 + 0.5 - cx).abs() - hw;
+                let qy = (py as f32 + 0.5 - cy).abs() - hh;
+                let outside = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt();
+                let d = outside + qx.max(qy).min(0.0) - r;
+                // Edge coverage, also clipped to the (possibly fractional) box itself.
+                let cov = (0.5 - d).clamp(0.0, 1.0);
+                self.blend(px, py, c, cov);
+            }
+        }
+    }
+
+    /// Draws text with its baseline at `baseline`; returns the advance width.
+    pub fn text(&mut self, f: &FontVec, size: f32, x: f32, baseline: f32, s: &str, c: Rgba) -> f32 {
+        let sf = f.as_scaled(scale_for(f, size));
+        let mut pen = x;
+        let mut prev = None;
+        for ch in s.chars() {
+            let id = sf.glyph_id(ch);
+            if let Some(p) = prev {
+                pen += sf.kern(p, id);
+            }
+            let g = id.with_scale_and_position(sf.scale(), point(pen, baseline));
+            pen += sf.h_advance(id);
+            prev = Some(id);
+            if let Some(og) = f.outline_glyph(g) {
+                let b = og.px_bounds();
+                let (bx, by) = (b.min.x as i32, b.min.y as i32);
+                og.draw(|gx, gy, cov| self.blend(bx + gx as i32, by + gy as i32, c, cov));
+            }
+        }
+        pen - x
+    }
+
+    pub fn text_right(&mut self, f: &FontVec, size: f32, right: f32, baseline: f32, s: &str, c: Rgba) {
+        let w = measure(f, size, s);
+        self.text(f, size, right - w, baseline, s, c);
+    }
+
+    /// One Segoe Fluent Icons glyph, centred on (cx, cy).
+    pub fn glyph(&mut self, ch: char, size: f32, cx: f32, cy: f32, c: Rgba) {
+        if let Some(f) = &fonts().icons {
+            // Fluent icon glyphs occupy the em square, baseline at its bottom.
+            let w = measure(f, size, &ch.to_string());
+            self.text(f, size, cx - w / 2.0, cy + size / 2.0, &ch.to_string(), c);
+        }
+    }
+
+    /// Premultiplied BGRA, as a 32-bit DIB for DWM wants it.
+    pub fn to_bgra_premul(&self) -> Vec<u8> {
+        let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+        self.px.iter().flat_map(|p| [q(p[2]), q(p[1]), q(p[0]), q(p[3])]).collect()
+    }
+
+    /// Straight RGBA, for tray icons.
+    pub fn to_rgba(&self) -> Vec<u8> {
+        let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+        self.px
+            .iter()
+            .flat_map(|p| {
+                let a = p[3];
+                if a <= 0.0 {
+                    [0, 0, 0, 0]
+                } else {
+                    [q(p[0] / a), q(p[1] / a), q(p[2] / a), q(a)]
+                }
+            })
+            .collect()
+    }
+}
+
+// ---------------------------------------------------------------- theme ---
+
+/// Colours from the WinUI 3 / Fluent theme resources.
+pub struct Theme {
+    pub text: Rgba,
+    pub text2: Rgba,
+    pub text3: Rgba,
+    pub fallback_bg: Rgba,
+    pub card: Rgba,
+    pub card_stroke: Rgba,
+    pub footer: Rgba,
+    pub divider: Rgba,
+    pub track: Rgba,
+    pub hover: Rgba,
+    pub press: Rgba,
+    pub accent: Rgba,
+    pub focus_outer: Rgba,
+    pub focus_inner: Rgba,
+    pub caution: Rgba,
+    pub critical: Rgba,
+}
+
+/// `accent` must already be the theme-appropriate shade (see `read_theme` in main.rs).
+pub fn theme(dark: bool, accent: u32) -> Theme {
+    let acc = rgb(accent, 1.0);
+    if dark {
+        Theme {
+            text: rgb(0xFFFFFF, 1.0),
+            text2: rgb(0xFFFFFF, 0.786),
+            text3: rgb(0xFFFFFF, 0.544),
+            fallback_bg: rgb(0x2C2C2C, 1.0),
+            card: rgb(0xFFFFFF, 0.0512),
+            card_stroke: rgb(0x000000, 0.10),
+            footer: rgb(0x000000, 0.18),
+            divider: rgb(0xFFFFFF, 0.0837),
+            track: rgb(0xFFFFFF, 0.544),
+            hover: rgb(0xFFFFFF, 0.0605),
+            press: rgb(0xFFFFFF, 0.0419),
+            accent: acc,
+            focus_outer: rgb(0xFFFFFF, 1.0),
+            focus_inner: rgb(0x000000, 0.7),
+            caution: rgb(0xFCE100, 1.0),
+            critical: rgb(0xFF99A4, 1.0),
+        }
+    } else {
+        Theme {
+            text: rgb(0x000000, 0.896),
+            text2: rgb(0x000000, 0.606),
+            text3: rgb(0x000000, 0.446),
+            fallback_bg: rgb(0xF9F9F9, 1.0),
+            card: rgb(0xFFFFFF, 0.70),
+            card_stroke: rgb(0x000000, 0.0578),
+            footer: rgb(0x000000, 0.035),
+            divider: rgb(0x000000, 0.0803),
+            track: rgb(0x000000, 0.446),
+            hover: rgb(0x000000, 0.0373),
+            press: rgb(0x000000, 0.0241),
+            accent: acc,
+            focus_outer: rgb(0x000000, 0.896),
+            focus_inner: rgb(0xFFFFFF, 1.0),
+            caution: rgb(0x9D5D00, 1.0),
+            critical: rgb(0xC42B1C, 1.0),
+        }
+    }
+}
+
+/// Windows accent colour, except when the battery is low.
+pub fn level_color(t: &Theme, s: &State) -> Rgba {
+    if s.charging || s.level > 20 {
+        t.accent
+    } else if s.level > 10 {
+        t.caution
+    } else {
+        t.critical
+    }
+}
+
+// ------------------------------------------------------------ tray icon ---
+
+pub fn kind_glyph(k: Kind) -> char {
+    match k {
+        Kind::Mouse => '\u{E962}',
+        Kind::Headset => '\u{E7F6}',
+        Kind::Gamepad => '\u{E7FC}',
+        Kind::Keyboard => '\u{E765}',
+        Kind::Bluetooth => '\u{E702}',
+    }
+}
+
+impl Canvas {
+    /// Cuts text out of whatever is already drawn (knock-out).
+    fn text_erase(&mut self, f: &FontVec, size: f32, x: f32, baseline: f32, s: &str) {
+        let sf = f.as_scaled(scale_for(f, size));
+        let mut pen = x;
+        let mut prev = None;
+        for ch in s.chars() {
+            let id = sf.glyph_id(ch);
+            if let Some(p) = prev {
+                pen += sf.kern(p, id);
+            }
+            let g = id.with_scale_and_position(sf.scale(), point(pen, baseline));
+            pen += sf.h_advance(id);
+            prev = Some(id);
+            if let Some(og) = f.outline_glyph(g) {
+                let b = og.px_bounds();
+                let (bx, by) = (b.min.x as i32, b.min.y as i32);
+                og.draw(|gx, gy, cov| self.erase(bx + gx as i32, by + gy as i32, cov));
+            }
+        }
+    }
+
+    /// Fits `txt` into the box (x, y, w, h) and either draws it in `c` or cuts it out.
+    fn fit_text(&mut self, txt: &str, x: f32, y: f32, w: f32, h: f32, c: Option<Rgba>) {
+        let f = &fonts().semibold;
+        // Digit height ≈ 0.70 em; size as if there were at least two digits.
+        let mut em = h / 0.70;
+        let sizing = if txt.chars().count() < 2 { "00" } else { txt };
+        let tw = measure(f, em, sizing);
+        if tw > w {
+            em *= w / tw;
+        }
+        let tw = measure(f, em, txt);
+        let tx = (x + (w - tw) / 2.0).round();
+        let baseline = (y + (h + 0.70 * em) / 2.0).round();
+        match c {
+            Some(c) => {
+                self.text(f, em, tx, baseline, txt, c);
+            }
+            None => self.text_erase(f, em, tx, baseline, txt),
+        }
+    }
+}
+
+/// Tray icon in the Windows 11 style: a monochrome 1 px outline of the device in the
+/// taskbar's text colour, with the battery % inside in Segoe UI Variable.
+/// Low battery colours only the number (yellow ≤ 20 %, red ≤ 10 %); charging adds a
+/// ⚡ badge (in place of the mouse's scroll wheel). Shapes use a 16-unit grid.
+pub fn tray_icon(n: usize, kind: Option<Kind>, state: Option<State>, t: &Theme) -> Vec<u8> {
+    let mut c = Canvas::new(n, n);
+    let u = n as f32 / 16.0;
+    let sw = u.round().max(1.0) / u; // stroke: whole pixels, in grid units
+    let ink = if state.is_some() { t.text } else { t.text2 };
+    let num_col = match state {
+        Some(s) if !s.charging && s.level <= 20 => level_color(t, &s),
+        _ => ink,
+    };
+    let charging = state.is_some_and(|s| s.charging);
+    let txt = state.map(|s| s.level.to_string()).unwrap_or_else(|| "–".into());
+
+    // Outline of the union of rounded rects: fill them all, then erase each inset by sw.
+    let outline = |c: &mut Canvas, shapes: &[(f32, f32, f32, f32, f32)]| {
+        for &(x, y, w, h, r) in shapes {
+            c.rect(x * u, y * u, w * u, h * u, r * u, ink);
+        }
+        for &(x, y, w, h, r) in shapes {
+            let pts = rrect_pts((x + sw) * u, (y + sw) * u, (w - 2.0 * sw) * u, (h - 2.0 * sw) * u, (r - sw).max(0.0) * u);
+            c.poly(&pts, ink, true);
+        }
+    };
+    let number = |c: &mut Canvas, x: f32, y: f32, w: f32, h: f32| {
+        c.fit_text(&txt, x * u, y * u, w * u, h * u, Some(num_col));
+    };
+    // ⚡ badge in the bottom-right corner, with a cut-out ring (Windows badge style).
+    let badge = |c: &mut Canvas| {
+        let nf = n as f32;
+        let (bw, bh) = (6.0 * u, 8.0 * u);
+        let p = u.round().max(1.0);
+        let hole = rrect_pts(nf - bw - p, nf - bh - p, bw + p, bh + p, 1.5 * u);
+        c.poly(&hole, ink, true);
+        c.bolt(nf - bw, nf - bh, bw, bh, ink, 0.0);
+    };
+
+    match kind {
+        Some(Kind::Mouse) => {
+            outline(&mut c, &[(2.0, 0.0, 12.0, 16.0, 6.0)]);
+            if charging {
+                c.bolt(6.0 * u, 1.5 * u, 4.0 * u, 4.5 * u, ink, 0.0);
+            } else {
+                c.rect(7.5 * u, 2.5 * u, sw * u, 2.5 * u, 0.5 * u, ink); // scroll wheel
+            }
+            number(&mut c, 3.5, 6.5, 9.0, 6.5);
+        }
+        Some(Kind::Headset) => {
+            // Headband: outline of a tall rounded rect, bottom half removed.
+            outline(&mut c, &[(0.5, 0.0, 15.0, 18.0, 7.5)]);
+            c.poly(&rect_pts(0.0, 9.0 * u, n as f32, 7.0 * u), ink, true);
+            // Ear cups (filled, like the Fluent headphone glyph); ⚡ replaces the right one.
+            c.rect(0.0, 8.0 * u, 3.5 * u, 8.0 * u, 1.5 * u, ink);
+            if charging {
+                c.poly(&rect_pts(12.0 * u, 7.5 * u, 4.0 * u, 8.5 * u), ink, true);
+                c.bolt(11.8 * u, 8.0 * u, 4.2 * u, 8.0 * u, ink, 0.0);
+            } else {
+                c.rect(12.5 * u, 8.0 * u, 3.5 * u, 8.0 * u, 1.5 * u, ink);
+            }
+            number(&mut c, 4.0, 5.5, 8.0, 8.5);
+        }
+        Some(Kind::Gamepad) => {
+            // ⚡ replaces the right grip while charging.
+            if charging {
+                outline(&mut c, &[(0.0, 2.5, 16.0, 9.0, 4.5), (0.5, 5.0, 5.5, 10.0, 2.75)]);
+                c.poly(&rect_pts(10.0 * u, 9.5 * u, 6.0 * u, 6.5 * u), ink, true);
+                c.bolt(10.8 * u, 9.6 * u, 4.6 * u, 6.4 * u, ink, 0.0);
+            } else {
+                outline(&mut c, &[(0.0, 2.5, 16.0, 9.0, 4.5), (0.5, 5.0, 5.5, 10.0, 2.75), (10.0, 5.0, 5.5, 10.0, 2.75)]);
+            }
+            number(&mut c, 3.0, 4.5, 10.0, 5.5);
+        }
+        Some(Kind::Keyboard) => {
+            outline(&mut c, &[(0.0, 2.5, 16.0, 11.0, 2.0)]);
+            if charging {
+                badge(&mut c);
+                number(&mut c, 1.5, 4.0, 7.5, 6.0);
+            } else {
+                number(&mut c, 2.0, 4.5, 12.0, 7.0);
+            }
+        }
+        Some(Kind::Bluetooth) | None => {
+            outline(&mut c, &[(0.0, 3.0, 14.0, 10.0, 2.0)]);
+            c.rect(14.0 * u, 6.0 * u, 1.5 * u, 4.0 * u, 0.5 * u, ink);
+            if charging {
+                badge(&mut c);
+                number(&mut c, 1.5, 4.5, 7.5, 5.5);
+            } else {
+                number(&mut c, 2.0, 5.0, 10.0, 6.0);
+            }
+        }
+    }
+    c.to_rgba()
+}
+
+fn rect_pts(x: f32, y: f32, w: f32, h: f32) -> Vec<(f32, f32)> {
+    vec![(x, y), (x + w, y), (x + w, y + h), (x, y + h)]
+}
+
+/// Rounded rectangle as a polygon (8 segments per corner).
+fn rrect_pts(x: f32, y: f32, w: f32, h: f32, r: f32) -> Vec<(f32, f32)> {
+    let r = r.min(w / 2.0).min(h / 2.0);
+    let mut v = Vec::new();
+    let corners = [(x + w - r, y + r, -90.0f32), (x + w - r, y + h - r, 0.0), (x + r, y + h - r, 90.0), (x + r, y + r, 180.0)];
+    for (cx, cy, a0) in corners {
+        for i in 0..=8 {
+            let a = (a0 + 90.0 * i as f32 / 8.0).to_radians();
+            v.push((cx + r * a.cos(), cy + r * a.sin()));
+        }
+    }
+    v
+}
+
+
+
+// --------------------------------------------------------------- flyout ---
+
+pub const FLYOUT_W: f32 = 360.0;
+const HEADER_H: f32 = 52.0;
+const ROW_H: f32 = 72.0;
+const ROW_GAP: f32 = 4.0;
+const FOOTER_H: f32 = 56.0;
+
+pub fn flyout_height(rows: usize) -> f32 {
+    let rows = rows.max(1) as f32;
+    HEADER_H + rows * ROW_H + (rows - 1.0) * ROW_GAP + 12.0 + FOOTER_H
+}
+
+pub struct FlyoutModel<'a> {
+    pub readings: &'a [Reading],
+    pub status: &'a str,
+    pub hover_refresh: bool,
+    pub press_refresh: bool,
+    pub hover_row: Option<usize>,
+    pub pinned: &'a [String],
+    /// Keyboard focus (row index, or rows.len() for the refresh button) when visible.
+    pub focus: Option<usize>,
+}
+
+pub struct FlyoutHits {
+    pub refresh: [f32; 4],
+    pub rows: Vec<[f32; 4]>,
+}
+
+/// Renders the flyout; returns clickable rects (x, y, w, h) in physical px.
+pub fn render_flyout(c: &mut Canvas, s: f32, t: &Theme, acrylic: bool, m: &FlyoutModel) -> FlyoutHits {
+    let mut rows = Vec::new();
+    let fo = fonts();
+    let w = c.w as f32;
+    let h = c.h as f32;
+    if !acrylic {
+        c.fill(t.fallback_bg);
+    }
+
+    // Header
+    c.text(&fo.semibold, 14.0 * s, 16.0 * s, 32.0 * s, "Battery", t.text);
+
+    // Device cards
+    let mut y = HEADER_H * s;
+    let x = 12.0 * s;
+    let cw = w - 24.0 * s;
+    if m.readings.is_empty() {
+        c.rect(x, y, cw, ROW_H * s, 8.0 * s, t.card_stroke);
+        c.rect(x + s, y + s, cw - 2.0 * s, ROW_H * s - 2.0 * s, 7.0 * s, t.card);
+        c.text(&fo.regular, 14.0 * s, x + 16.0 * s, y + 40.0 * s, "Reading devices…", t.text2);
+    }
+    for (i, r) in m.readings.iter().enumerate() {
+        let rh = ROW_H * s;
+        rows.push([x, y, cw, rh]);
+        c.rect(x, y, cw, rh, 8.0 * s, t.card_stroke);
+        c.rect(x + s, y + s, cw - 2.0 * s, rh - 2.0 * s, 7.0 * s, t.card);
+        let hovered = m.hover_row == Some(i);
+        if hovered {
+            c.rect(x + s, y + s, cw - 2.0 * s, rh - 2.0 * s, 7.0 * s, t.hover);
+        }
+
+        let glyph = kind_glyph(r.kind);
+        let online = r.state.is_some();
+        c.glyph(glyph, 20.0 * s, x + 28.0 * s, y + 30.0 * s, if online { t.text } else { t.text3 });
+
+        let tx = x + 56.0 * s;
+        let right = x + cw - 16.0 * s;
+        c.text(&fo.regular, 14.0 * s, tx, y + 27.0 * s, &r.name, if online { t.text } else { t.text2 });
+
+        let pinned = m.pinned.iter().any(|p| *p == r.name);
+        let pct_w = match r.state {
+            Some(st) => measure(&fo.semibold, 14.0 * s, &format!("{}%", st.level)),
+            None => measure(&fo.regular, 14.0 * s, "—"),
+        };
+        if pinned {
+            c.glyph('\u{E842}', 14.0 * s, right - pct_w - 14.0 * s, y + 22.0 * s, t.accent);
+        } else if hovered {
+            c.glyph('\u{E718}', 14.0 * s, right - pct_w - 14.0 * s, y + 22.0 * s, t.text3);
+        }
+
+        match r.state {
+            Some(st) => {
+                c.text_right(&fo.semibold, 14.0 * s, right, y + 27.0 * s, &format!("{}%", st.level), t.text);
+                let mut sx = tx;
+                if st.charging {
+                    c.bolt(sx, y + 35.0 * s, 7.0 * s, 11.0 * s, t.accent, 0.0);
+                    sx += 12.0 * s;
+                }
+                let label = if st.charging {
+                    "Charging"
+                } else if st.level <= 20 {
+                    "Low battery"
+                } else {
+                    "On battery"
+                };
+                c.text(&fo.regular, 12.0 * s, sx, y + 45.0 * s, label, t.text2);
+
+                // WinUI ProgressBar: 1 px track, 3 px rounded indicator.
+                let by = y + 56.0 * s;
+                let bw = right - tx;
+                c.rect(tx, by + s, bw, s, 0.5 * s, t.track);
+                let fw = (bw * st.level as f32 / 100.0).max(3.0 * s);
+                c.rect(tx, by, fw, 3.0 * s, 1.5 * s, level_color(t, &st));
+            }
+            None => {
+                c.text_right(&fo.regular, 14.0 * s, right, y + 27.0 * s, "—", t.text3);
+                c.text(&fo.regular, 12.0 * s, tx, y + 45.0 * s, "Not connected", t.text3);
+            }
+        }
+        y += rh + ROW_GAP * s;
+    }
+
+    // Footer
+    let fy = h - FOOTER_H * s;
+    c.rect(0.0, fy, w, FOOTER_H * s, 0.0, t.footer);
+    c.rect(0.0, fy, w, s.max(1.0), 0.0, t.divider);
+    c.text(&fo.regular, 12.0 * s, 16.0 * s, fy + 32.0 * s, m.status, t.text2);
+
+    let bs = 36.0 * s;
+    let btn = [w - 12.0 * s - bs, fy + (FOOTER_H * s - bs) / 2.0, bs, bs];
+    if m.press_refresh {
+        c.rect(btn[0], btn[1], bs, bs, 4.0 * s, t.press);
+    } else if m.hover_refresh {
+        c.rect(btn[0], btn[1], bs, bs, 4.0 * s, t.hover);
+    }
+    c.glyph('\u{E72C}', 16.0 * s, btn[0] + bs / 2.0, btn[1] + bs / 2.0, t.text);
+    // WinUI focus visual: 2 px outer + 1 px inner stroke just outside the control.
+    let target = match m.focus {
+        Some(i) if i < rows.len() => Some((rows[i], 8.0 * s)),
+        Some(_) => Some((btn, 4.0 * s)),
+        None => None,
+    };
+    if let Some(([x, y, w, h], r)) = target {
+        let g = 2.0 * s;
+        c.ring(x - g, y - g, w + 2.0 * g, h + 2.0 * g, r + g, 2.0 * s, t.focus_outer);
+        c.ring(x, y, w, h, r, s, t.focus_inner);
+    }
+    FlyoutHits { refresh: btn, rows }
+}
+
