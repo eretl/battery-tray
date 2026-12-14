@@ -35,8 +35,54 @@ runtime to install.
 | SteelSeries Arctis Nova 7X Gen 2 | Headset status report over its USB dongle |
 | Bluetooth devices that report battery (e.g. Xbox Wireless Controller) | Bluetooth LE Battery Service, falling back to the level Windows reports |
 
-Other Logitech LIGHTSPEED devices and Bluetooth devices will probably work; other
-SteelSeries headsets need their own report format.
+Bluetooth devices that report a battery level to Windows appear automatically. Other USB
+devices need a small add-in (see below).
+
+## Adding a device
+
+Battery readers are add-ins in [`src/devices/`](src/devices):
+
+| File | What it does |
+| --- | --- |
+| `mod.rs` | The `Provider` trait, and the list of add-ins and HID devices. |
+| `hid.rs` | Generic HID add-in: finds and opens each device in `HID_DEVICES`. |
+| `logitech.rs` | Logitech HID++ 2.0 (`hidpp20_battery`) and the G305 entry. |
+| `steelseries.rs` | SteelSeries Arctis status report and the Arctis Nova 7X Gen 2 entry. |
+| `bluetooth.rs` | All paired Bluetooth devices that report a battery level. |
+
+**A HID device** (most USB dongles) only needs a `HidSpec` and a read function. For
+example, another Logitech mouse on a LIGHTSPEED receiver:
+
+```rust
+// src/devices/logitech.rs
+pub const G502_LIGHTSPEED: HidSpec = HidSpec {
+    name: "Logitech G502 Lightspeed", // shown in the flyout; keep it stable (pins use it)
+    kind: Kind::Mouse,                // picks the tray and flyout icon
+    vid: 0x046D,
+    pid: 0xC539,                      // the receiver's product ID
+    interface: 2,                     // HID++ long-report collection
+    usage_page: 0xFF00,
+    usage: 0x02,
+    read: |dev| hidpp20_battery(dev, 1),
+};
+```
+
+Then add it to `HID_DEVICES` in `src/devices/mod.rs`. The `read` function gets the opened
+HID collection and returns `Some(State { level, charging })`, or `None` when the device is
+off. To find the IDs, look the device up in Device Manager (Details → Hardware Ids), or
+list its HID collections with a tool such as `hidapitester --list-detail`.
+
+**Anything else** (another protocol, or a list of devices that changes) implements
+`Provider` and is added to `providers()` in `src/devices/mod.rs`:
+
+```rust
+pub trait Provider: Send {
+    /// `live`: may wake wireless devices for a fresh value (about once a minute).
+    fn poll(&mut self, live: bool) -> Vec<Reading>;
+}
+```
+
+Use `cargo run --release -- --print` to check the readings.
 
 ## Install
 

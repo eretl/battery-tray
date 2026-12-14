@@ -1,119 +1,9 @@
-//! Battery readers: Logitech HID++ (G305), SteelSeries Arctis, Bluetooth (Windows PnP property).
+//! Bluetooth add-in: battery levels of paired Bluetooth devices.
 
+use std::collections::HashMap;
 use std::ffi::c_void;
-use std::time::{Duration, Instant};
 
-use hidapi::HidApi;
-
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub struct State {
-    pub level: u8,
-    pub charging: bool,
-}
-
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Kind {
-    Mouse,
-    Headset,
-    Gamepad,
-    Keyboard,
-    Bluetooth,
-}
-
-impl Kind {
-    fn from_name(name: &str) -> Kind {
-        let n = name.to_lowercase();
-        let has = |w: &[&str]| w.iter().any(|x| n.contains(x));
-        if has(&["controller", "gamepad", "xbox", "dualsense", "steam"]) {
-            Kind::Gamepad
-        } else if has(&["headset", "headphone", "buds", "airpods", "arctis", "earbuds"]) {
-            Kind::Headset
-        } else if has(&["mouse", "mx "]) {
-            Kind::Mouse
-        } else if has(&["keyboard", "keys"]) {
-            Kind::Keyboard
-        } else {
-            Kind::Bluetooth
-        }
-    }
-}
-
-#[derive(Clone, Debug)]
-pub struct Reading {
-    pub kind: Kind,
-    pub name: String,
-    pub state: Option<State>,
-}
-
-// ------------------------------------------------------------------ HID ---
-
-/// Device paths found by earlier enumerations, keyed by (vid, pid, interface).
-/// Opening a known path directly is far cheaper than enumerating HID devices.
-static PATHS: std::sync::Mutex<Vec<((u16, u16, i32), std::ffi::CString)>> = std::sync::Mutex::new(Vec::new());
-
-fn open(api: &mut HidApi, vid: u16, pid: u16, iface: i32, page: u16, usage: u16) -> Option<hidapi::HidDevice> {
-    let key = (vid, pid, iface);
-    let cached = PATHS.lock().ok()?.iter().find(|(k, _)| *k == key).map(|(_, p)| p.clone());
-    if let Some(dev) = cached.and_then(|p| api.open_path(&p).ok()) {
-        return Some(dev);
-    }
-    // Not known or gone: enumerate just this VID/PID.
-    api.reset_devices().ok()?;
-    api.add_devices(vid, pid).ok()?;
-    let info = api.device_list().find(|d| d.interface_number() == iface && d.usage_page() == page && d.usage() == usage)?;
-    let path = info.path().to_owned();
-    let dev = info.open_device(api).ok();
-    if let Ok(mut paths) = PATHS.lock() {
-        paths.retain(|(k, _)| *k != key);
-        if dev.is_some() {
-            paths.push((key, path));
-        }
-    }
-    dev
-}
-
-/// Logitech HID++ 2.0, feature 0x1000 (Battery Level Status), device index 1.
-fn read_g305(api: &mut HidApi) -> Option<State> {
-    let dev = open(api, 0x046D, 0xC53F, 2, 0xFF00, 0x02)?;
-    let request = |feat: u8, func: u8, params: &[u8]| -> Option<[u8; 20]> {
-        let mut msg = [0u8; 20];
-        msg[..4].copy_from_slice(&[0x11, 0x01, feat, (func << 4) | 0x0A]);
-        msg[4..4 + params.len()].copy_from_slice(params);
-        dev.write(&msg).ok()?;
-        let end = Instant::now() + Duration::from_millis(1500);
-        let mut buf = [0u8; 20];
-        while Instant::now() < end {
-            let n = dev.read_timeout(&mut buf, 300).ok()?;
-            if n >= 7 && buf[1] == 0x01 && (buf[2] == feat || buf[2] == 0xFF) && buf[3] & 0x0F == 0x0A {
-                return if buf[2] == 0xFF { None } else { Some(buf) };
-            }
-        }
-        None
-    };
-    let idx = request(0x00, 0, &[0x10, 0x00])?[4]; // root.getFeature(0x1000)
-    if idx == 0 {
-        return None;
-    }
-    let r = request(idx, 0, &[])?;
-    Some(State { level: r[4].min(100), charging: matches!(r[6], 1..=3) })
-}
-
-/// SteelSeries Arctis Nova 7X Gen 2 dongle: command 0xB0 on the 0xFFC0 interface.
-/// Reply: [0xB0, ?, battery %, status (0 = headset off, 1 = charging), ...]
-fn read_arctis(api: &mut HidApi) -> Option<State> {
-    let dev = open(api, 0x1038, 0x229E, 3, 0xFFC0, 0x01)?;
-    let mut msg = [0u8; 64];
-    msg[1] = 0xB0;
-    dev.write(&msg).ok()?;
-    let mut buf = [0u8; 64];
-    let n = dev.read_timeout(&mut buf, 1000).ok()?;
-    if n < 4 || buf[0] != 0xB0 || buf[3] == 0x00 {
-        return None;
-    }
-    Some(State { level: buf[2].min(100), charging: buf[3] == 0x01 })
-}
-
-// ------------------------------------------------------------ Bluetooth ---
+use super::{Kind, Provider, Reading, State};
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -163,7 +53,7 @@ const DIGCF_PRESENT: u32 = 0x2;
 /// Live battery levels read straight from Bluetooth LE devices' Battery Service
 /// (GATT 0x180F / characteristic 0x2A19), keyed by the device's devnode (DEVINST).
 /// Windows' cached PnP battery property can lag; this asks the device itself.
-fn gatt_battery_levels() -> std::collections::HashMap<u32, u8> {
+fn gatt_battery_levels() -> HashMap<u32, u8> {
     use windows_sys::Win32::Devices::Bluetooth::*;
     use windows_sys::Win32::Devices::DeviceAndDriverInstallation as di;
     use windows_sys::Win32::Foundation::{CloseHandle, GENERIC_READ, INVALID_HANDLE_VALUE};
@@ -179,7 +69,7 @@ fn gatt_battery_levels() -> std::collections::HashMap<u32, u8> {
     const BATTERY_LEVEL: u16 = 0x2A19;
     const FORCE_READ_FROM_DEVICE: u32 = 0x4;
 
-    let mut out = std::collections::HashMap::new();
+    let mut out = HashMap::new();
     unsafe {
         let set = di::SetupDiGetClassDevsW(&BATTERY_SERVICE, std::ptr::null(), std::ptr::null_mut(), di::DIGCF_PRESENT | di::DIGCF_DEVICEINTERFACE);
         if set == -1 || set == 0 {
@@ -262,18 +152,25 @@ fn gatt_battery_levels() -> std::collections::HashMap<u32, u8> {
     out
 }
 
-/// Last live GATT levels, reused between live reads.
-static GATT_CACHE: std::sync::Mutex<Option<std::collections::HashMap<u32, u8>>> = std::sync::Mutex::new(None);
+/// Bluetooth devices that report a battery level: every paired device Windows knows a
+/// battery level for (Windows' PnP property), refreshed by a live GATT read when allowed.
+#[derive(Default)]
+pub struct Bluetooth {
+    /// Last live GATT levels, reused between live reads.
+    live: Option<HashMap<u32, u8>>,
+}
 
-fn read_bluetooth(live_bt: bool) -> Vec<Reading> {
-    let mut out = Vec::new();
-    let live = {
-        let mut cache = GATT_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-        if live_bt || cache.is_none() {
-            *cache = Some(gatt_battery_levels());
+impl Provider for Bluetooth {
+    fn poll(&mut self, live_bt: bool) -> Vec<Reading> {
+        if live_bt || self.live.is_none() {
+            self.live = Some(gatt_battery_levels());
         }
-        cache.clone().unwrap_or_default()
-    };
+        read_bluetooth(self.live.as_ref().unwrap_or(&HashMap::new()))
+    }
+}
+
+fn read_bluetooth(live: &HashMap<u32, u8>) -> Vec<Reading> {
+    let mut out = Vec::new();
     unsafe {
         let set = SetupDiGetClassDevsW(&GUID_DEVCLASS_BLUETOOTH, std::ptr::null(), std::ptr::null_mut(), DIGCF_PRESENT);
         if set.is_null() || set as isize == -1 {
@@ -328,21 +225,3 @@ fn read_bluetooth(live_bt: bool) -> Vec<Reading> {
     }
     out
 }
-
-/// Reads every device. `live_bt`: ask Bluetooth LE devices for a fresh level over the air
-/// (wakes their radio); otherwise reuse the last live value.
-pub fn poll_all(live_bt: bool) -> Vec<Reading> {
-    // Devices are opened by cached path or a VID/PID-filtered enumeration (see `open`),
-    // so skip hidapi's enumeration of every HID device on startup.
-    static DISCOVERY_OFF: std::sync::Once = std::sync::Once::new();
-    DISCOVERY_OFF.call_once(HidApi::disable_device_discovery);
-    let mut api = HidApi::new().ok();
-    let mut hid = |f: fn(&mut HidApi) -> Option<State>| api.as_mut().and_then(f);
-    let mut v = vec![
-        Reading { kind: Kind::Mouse, name: "Logitech G305".into(), state: hid(read_g305) },
-        Reading { kind: Kind::Headset, name: "Arctis Nova 7X Gen 2".into(), state: hid(read_arctis) },
-    ];
-    v.extend(read_bluetooth(live_bt));
-    v
-}
-

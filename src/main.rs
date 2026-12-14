@@ -1100,7 +1100,7 @@ fn main() {
         return;
     }
     if args.iter().any(|a| a == "--print") {
-        for r in devices::poll_all(true) {
+        for r in devices::poll_all(&mut devices::providers(), true) {
             println!("{}", describe(&r));
         }
         return;
@@ -1154,13 +1154,14 @@ fn main() {
     // Bluetooth LE devices are asked over the air at most once a minute, or right after a
     // device event / manual refresh; regular polls reuse that value.
     std::thread::spawn(move || {
+        let mut providers = devices::providers();
         let mut live = true;
         let mut last_live = Instant::now();
         loop {
             if live {
                 last_live = Instant::now();
             }
-            let readings = Box::new(devices::poll_all(live));
+            let readings = Box::new(devices::poll_all(&mut providers, live));
             post(WM_APP_READINGS, 0, Box::into_raw(readings) as isize);
             live = match refresh_rx.recv_timeout(POLL) {
                 Ok(()) => true,
