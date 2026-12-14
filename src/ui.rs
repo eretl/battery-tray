@@ -3,7 +3,7 @@
 
 use std::sync::OnceLock;
 
-use ab_glyph::{point, Font, FontVec, PxScale, ScaleFont, VariableFont};
+use ab_glyph::{point, Font, FontVec, PxScale, ScaleFont, VariableFont, GlyphId};
 
 use crate::{Kind, Reading, State};
 
@@ -52,19 +52,64 @@ fn scale_for(f: &FontVec, size: f32) -> PxScale {
     PxScale::from(size * f.height_unscaled() / f.units_per_em().unwrap_or(1000.0))
 }
 
-pub fn measure(f: &FontVec, size: f32, s: &str) -> f32 {
-    let sf = f.as_scaled(scale_for(f, size));
-    let mut w = 0.0;
-    let mut prev = None;
-    for ch in s.chars() {
-        let id = sf.glyph_id(ch);
-        if let Some(p) = prev {
-            w += sf.kern(p, id);
+/// Microsoft YaHei, loaded on first use for characters Segoe UI lacks (Chinese).
+fn cjk_font() -> Option<&'static FontVec> {
+    static F: OnceLock<Option<FontVec>> = OnceLock::new();
+    F.get_or_init(|| {
+        let data = std::fs::read("C:\\Windows\\Fonts\\msyh.ttc").ok()?;
+        FontVec::try_from_vec_and_index(data, 0).ok()
+    })
+    .as_ref()
+}
+
+/// The font to draw `ch` with: `f`, or the CJK fallback if `f` has no glyph for it.
+fn face<'a>(f: &'a FontVec, ch: char) -> &'a FontVec {
+    if f.glyph_id(ch).0 == 0 && !ch.is_ascii() {
+        if let Some(c) = cjk_font().filter(|c| c.glyph_id(ch).0 != 0) {
+            return c;
         }
-        w += sf.h_advance(id);
-        prev = Some(id);
     }
-    w
+    f
+}
+
+/// Lays out `s`, calling `draw(font, glyph id, scale, pen x)` per character; returns the width.
+fn layout(f: &FontVec, size: f32, s: &str, mut draw: impl FnMut(&FontVec, GlyphId, PxScale, f32)) -> f32 {
+    let mut pen = 0.0;
+    let mut prev: Option<(*const FontVec, GlyphId)> = None;
+    for ch in s.chars() {
+        let font = face(f, ch);
+        let sf = font.as_scaled(scale_for(font, size));
+        let id = sf.glyph_id(ch);
+        if let Some((pf, pid)) = prev {
+            if std::ptr::eq(pf, font) {
+                pen += sf.kern(pid, id);
+            }
+        }
+        draw(font, id, sf.scale(), pen);
+        pen += sf.h_advance(id);
+        prev = Some((font as *const FontVec, id));
+    }
+    pen
+}
+
+pub fn measure(f: &FontVec, size: f32, s: &str) -> f32 {
+    layout(f, size, s, |_, _, _, _| {})
+}
+
+/// `s` shortened with "…" so it fits in `max_w`.
+pub fn ellipsize(f: &FontVec, size: f32, s: &str, max_w: f32) -> String {
+    if measure(f, size, s) <= max_w {
+        return s.to_string();
+    }
+    let mut chars: Vec<char> = s.chars().collect();
+    while !chars.is_empty() {
+        chars.pop();
+        let t: String = chars.iter().collect::<String>().trim_end().to_string() + "…";
+        if measure(f, size, &t) <= max_w {
+            return t;
+        }
+    }
+    "…".into()
 }
 
 // --------------------------------------------------------------- canvas ---
@@ -202,24 +247,14 @@ impl Canvas {
 
     /// Draws text with its baseline at `baseline`; returns the advance width.
     pub fn text(&mut self, f: &FontVec, size: f32, x: f32, baseline: f32, s: &str, c: Rgba) -> f32 {
-        let sf = f.as_scaled(scale_for(f, size));
-        let mut pen = x;
-        let mut prev = None;
-        for ch in s.chars() {
-            let id = sf.glyph_id(ch);
-            if let Some(p) = prev {
-                pen += sf.kern(p, id);
-            }
-            let g = id.with_scale_and_position(sf.scale(), point(pen, baseline));
-            pen += sf.h_advance(id);
-            prev = Some(id);
-            if let Some(og) = f.outline_glyph(g) {
+        layout(f, size, s, |font, id, scale, pen| {
+            let g = id.with_scale_and_position(scale, point(x + pen, baseline));
+            if let Some(og) = font.outline_glyph(g) {
                 let b = og.px_bounds();
                 let (bx, by) = (b.min.x as i32, b.min.y as i32);
                 og.draw(|gx, gy, cov| self.blend(bx + gx as i32, by + gy as i32, c, cov));
             }
-        }
-        pen - x
+        })
     }
 
     pub fn text_right(&mut self, f: &FontVec, size: f32, right: f32, baseline: f32, s: &str, c: Rgba) {
@@ -267,6 +302,8 @@ pub struct Theme {
     pub text2: Rgba,
     pub text3: Rgba,
     pub fallback_bg: Rgba,
+    /// Drawn over the acrylic backdrop (alpha 0 = plain acrylic).
+    pub tint: Rgba,
     pub card: Rgba,
     pub card_stroke: Rgba,
     pub footer: Rgba,
@@ -290,6 +327,7 @@ pub fn theme(dark: bool, accent: u32) -> Theme {
             text2: rgb(0xFFFFFF, 0.786),
             text3: rgb(0xFFFFFF, 0.544),
             fallback_bg: rgb(0x2C2C2C, 1.0),
+            tint: rgb(0x000000, 0.0),
             card: rgb(0xFFFFFF, 0.0512),
             card_stroke: rgb(0x000000, 0.10),
             footer: rgb(0x000000, 0.18),
@@ -309,6 +347,7 @@ pub fn theme(dark: bool, accent: u32) -> Theme {
             text2: rgb(0x000000, 0.606),
             text3: rgb(0x000000, 0.446),
             fallback_bg: rgb(0xF9F9F9, 1.0),
+            tint: rgb(0x000000, 0.0),
             card: rgb(0xFFFFFF, 0.70),
             card_stroke: rgb(0x000000, 0.0578),
             footer: rgb(0x000000, 0.035),
@@ -559,10 +598,13 @@ pub fn render_flyout(c: &mut Canvas, s: f32, t: &Theme, acrylic: bool, m: &Flyou
     let h = c.h as f32;
     if !acrylic {
         c.fill(t.fallback_bg);
+    } else if t.tint[3] > 0.0 {
+        c.fill(t.tint);
     }
+    let tr = crate::i18n::tr();
 
     // Header
-    c.text(&fo.semibold, 14.0 * s, 16.0 * s, 32.0 * s, "Battery", t.text);
+    c.text(&fo.semibold, 14.0 * s, 16.0 * s, 32.0 * s, tr.battery, t.text);
 
     // Device cards
     let mut y = HEADER_H * s;
@@ -571,7 +613,7 @@ pub fn render_flyout(c: &mut Canvas, s: f32, t: &Theme, acrylic: bool, m: &Flyou
     if m.readings.is_empty() {
         c.rect(x, y, cw, ROW_H * s, 8.0 * s, t.card_stroke);
         c.rect(x + s, y + s, cw - 2.0 * s, ROW_H * s - 2.0 * s, 7.0 * s, t.card);
-        c.text(&fo.regular, 14.0 * s, x + 16.0 * s, y + 40.0 * s, "Reading devices…", t.text2);
+        c.text(&fo.regular, 14.0 * s, x + 16.0 * s, y + 40.0 * s, tr.reading, t.text2);
     }
     for (i, r) in m.readings.iter().enumerate() {
         let rh = ROW_H * s;
@@ -589,7 +631,8 @@ pub fn render_flyout(c: &mut Canvas, s: f32, t: &Theme, acrylic: bool, m: &Flyou
 
         let tx = x + 56.0 * s;
         let right = x + cw - 16.0 * s;
-        c.text(&fo.regular, 14.0 * s, tx, y + 27.0 * s, &r.name, if online { t.text } else { t.text2 });
+        let name = ellipsize(&fo.regular, 14.0 * s, &r.name, right - tx - 64.0 * s);
+        c.text(&fo.regular, 14.0 * s, tx, y + 27.0 * s, &name, if online { t.text } else { t.text2 });
 
         let pinned = m.pinned.iter().any(|p| *p == r.name);
         let pct_w = match r.state {
@@ -611,11 +654,11 @@ pub fn render_flyout(c: &mut Canvas, s: f32, t: &Theme, acrylic: bool, m: &Flyou
                     sx += 12.0 * s;
                 }
                 let label = if st.charging {
-                    "Charging"
+                    tr.charging
                 } else if st.level <= 20 {
-                    "Low battery"
+                    tr.low
                 } else {
-                    "On battery"
+                    tr.on_battery
                 };
                 c.text(&fo.regular, 12.0 * s, sx, y + 45.0 * s, label, t.text2);
 
@@ -628,7 +671,7 @@ pub fn render_flyout(c: &mut Canvas, s: f32, t: &Theme, acrylic: bool, m: &Flyou
             }
             None => {
                 c.text_right(&fo.regular, 14.0 * s, right, y + 27.0 * s, "—", t.text3);
-                c.text(&fo.regular, 12.0 * s, tx, y + 45.0 * s, "Not connected", t.text3);
+                c.text(&fo.regular, 12.0 * s, tx, y + 45.0 * s, tr.not_connected, t.text3);
             }
         }
         y += rh + ROW_GAP * s;
@@ -638,9 +681,20 @@ pub fn render_flyout(c: &mut Canvas, s: f32, t: &Theme, acrylic: bool, m: &Flyou
     let fy = h - FOOTER_H * s;
     c.rect(0.0, fy, w, FOOTER_H * s, 0.0, t.footer);
     c.rect(0.0, fy, w, s.max(1.0), 0.0, t.divider);
-    c.text(&fo.regular, 12.0 * s, 16.0 * s, fy + 32.0 * s, m.status, t.text2);
-
     let bs = 36.0 * s;
+    let max_w = w - 16.0 * s - (24.0 * s + bs);
+    let mut lines = m.status.lines();
+    match (lines.next(), lines.next()) {
+        (Some(a), Some(b)) => {
+            c.text(&fo.regular, 12.0 * s, 16.0 * s, fy + 24.0 * s, &ellipsize(&fo.regular, 12.0 * s, a, max_w), t.text2);
+            c.text(&fo.regular, 12.0 * s, 16.0 * s, fy + 41.0 * s, &ellipsize(&fo.regular, 12.0 * s, b, max_w), t.text3);
+        }
+        (Some(a), None) => {
+            c.text(&fo.regular, 12.0 * s, 16.0 * s, fy + 32.0 * s, &ellipsize(&fo.regular, 12.0 * s, a, max_w), t.text2);
+        }
+        _ => {}
+    }
+
     let btn = [w - 12.0 * s - bs, fy + (FOOTER_H * s - bs) / 2.0, bs, bs];
     if m.press_refresh {
         c.rect(btn[0], btn[1], bs, bs, 4.0 * s, t.press);

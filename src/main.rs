@@ -6,6 +6,7 @@
 #![windows_subsystem = "windows"]
 
 mod devices;
+mod i18n;
 mod tray;
 mod ui;
 
@@ -188,15 +189,32 @@ fn lowest(app: &App) -> Option<&Reading> {
 
 fn describe(r: &Reading) -> String {
     match r.state {
-        None => format!("{}: not connected", r.name),
-        Some(s) => format!("{}: {}%{}", r.name, s.level, if s.charging { ", charging" } else { "" }),
+        None => format!("{}: {}", r.name, i18n::tr().not_connected.to_lowercase()),
+        Some(s) if s.charging => format!("{}: {}%, {}", r.name, s.level, i18n::tr().charging.to_lowercase()),
+        Some(s) => format!("{}: {}%", r.name, s.level),
     }
+}
+
+/// `start` moved towards white (dark) or black (light) just far enough to reach `ratio`
+/// contrast against `bg`.
+fn readable(start: u32, bg: u32, dark: bool, ratio: f32) -> ui::Rgba {
+    let c0 = ui::rgb(start, 1.0);
+    let bgc = ui::rgb(bg, 1.0);
+    let target = if dark { 1.0 } else { 0.0 };
+    let mut c = c0;
+    for i in 0..=20 {
+        let k = i as f32 / 20.0;
+        c = [c0[0] + (target - c0[0]) * k, c0[1] + (target - c0[1]) * k, c0[2] + (target - c0[2]) * k, 1.0];
+        if ui::contrast(c, bgc) >= ratio {
+            break;
+        }
+    }
+    c
 }
 
 /// Theme for tray icons: follows the taskbar's light/dark mode and tints the icons with
 /// the Windows accent colour (AccentLight2 on dark, AccentLight3 on an accent-coloured
-/// taskbar, AccentDark2 on light), pushed towards white/black only as far as needed to
-/// reach a 4.5:1 contrast ratio against the taskbar.
+/// taskbar, AccentDark2 on light), adjusted only as far as needed for 4.5:1 contrast.
 fn tray_theme(th: &SysTheme) -> ui::Theme {
     let dark = th.taskbar_dark;
     let mut t = ui::theme(dark, th.accent(dark));
@@ -205,20 +223,25 @@ fn tray_theme(th: &SysTheme) -> ui::Theme {
         (true, false) => (th.accent_on_dark, 0x202020),
         (false, _) => (th.accent_dark2, 0xF3F3F3),
     };
-    let target = if dark { [1.0, 1.0, 1.0] } else { [0.0, 0.0, 0.0] };
-    let c0 = ui::rgb(start, 1.0);
-    let bgc = ui::rgb(bg, 1.0);
-    let mut ink = c0;
-    for i in 0..=20 {
-        let k = i as f32 / 20.0;
-        ink = [0, 1, 2, 3].map(|j| if j == 3 { 1.0 } else { c0[j] + (target[j] - c0[j]) * k });
-        if ui::contrast(ink, bgc) >= 4.5 {
-            break;
-        }
-    }
+    let ink = readable(start, bg, dark, 4.5);
     t.text = ink;
     t.text2 = [ink[0], ink[1], ink[2], 0.6];
     t
+}
+
+/// Flyout theme, as Windows' own taskbar flyouts do it: follows the Windows mode, and
+/// with "Show accent colour on Start and taskbar" gets an accent-tinted backdrop.
+fn flyout_theme(th: &SysTheme) -> (bool, ui::Theme) {
+    let dark = th.taskbar_dark;
+    let mut t = ui::theme(dark, th.accent(dark));
+    if th.taskbar_accent && dark {
+        let bg = th.accent_dark2;
+        t.tint = ui::rgb(bg, 0.82);
+        t.fallback_bg = ui::rgb(bg, 1.0);
+        t.footer = ui::rgb(0x000000, 0.22);
+        t.accent = readable(th.accent_on_dark, bg, true, 3.0);
+    }
+    (dark, t)
 }
 
 struct TrayEntry {
@@ -272,13 +295,13 @@ fn update_tray(app: &mut App) {
         e.drawn = Some(key);
 
         let tip = if !app.have_readings {
-            "Battery: reading…".to_string()
+            i18n::tr().tip_reading.to_string()
         } else if e.key.is_empty() {
             // Shown device first, then the other connected ones.
             let first = dev.as_ref().map(|r| r.name.clone());
             let mut lines: Vec<String> = dev.iter().map(describe).collect();
             lines.extend(app.readings.iter().filter(|r| r.state.is_some() && Some(&r.name) != first.as_ref()).map(describe));
-            if lines.is_empty() { "No devices connected".into() } else { lines.join("\n") }
+            if lines.is_empty() { i18n::tr().no_devices.into() } else { lines.join("\n") }
         } else {
             dev.as_ref().map(describe).unwrap_or_default()
         };
@@ -302,13 +325,13 @@ fn animations_enabled() -> bool {
 
 /// Accessible name: Narrator reads the window title when the flyout opens.
 fn flyout_title(a: &App) -> Vec<u16> {
-    let mut s = String::from("Battery. ");
+    let mut s = format!("{}. ", i18n::tr().battery);
     s += &a.readings.iter().map(describe).collect::<Vec<_>>().join(". ");
     s.encode_utf16().chain([0]).collect()
 }
 
 fn open_flyout(anchor: RECT, keyboard: bool) {
-    let Some((rows, dark, title)) = with_app(|a| (a.readings.len(), a.theme.apps_dark, flyout_title(a))) else { return };
+    let Some((rows, dark, title)) = with_app(|a| (a.readings.len(), a.theme.taskbar_dark, flyout_title(a))) else { return };
     unsafe {
         let hinst = GetModuleHandleW(null_mut());
         let cx = (anchor.left + anchor.right) / 2;
@@ -423,14 +446,13 @@ fn paint_flyout(hwnd: HWND) {
         let s = GetDpiForWindow(hwnd) as f32 / 96.0;
 
         let pixels = with_app(|a| {
-            let dark = a.theme.apps_dark;
-            let t = ui::theme(dark, a.theme.accent(dark));
+            let (_, t) = flyout_theme(&a.theme);
             let status = if a.refreshing {
-                "Refreshing…".to_string()
+                i18n::tr().refreshing.to_string()
             } else if a.have_readings {
-                format!("Updated {} · Click devices to pin to tray", a.updated)
+                format!("{}\n{}", i18n::tr().updated.replace("{}", &a.updated), i18n::tr().pin_hint)
             } else {
-                "Reading devices…".to_string()
+                i18n::tr().reading.to_string()
             };
             let mut c = ui::Canvas::new(w as usize, h as usize);
             let model = ui::FlyoutModel {
@@ -726,7 +748,7 @@ unsafe extern "system" fn app_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     WM_CONTEXTMENU => {
                         let x = (wparam & 0xFFFF) as i16 as i32;
                         let y = ((wparam >> 16) & 0xFFFF) as i16 as i32;
-                        match tray::context_menu(hwnd, x, y, &[(CMD_REFRESH, "Refresh"), (0, ""), (CMD_QUIT, "Quit")]) {
+                        match tray::context_menu(hwnd, x, y, &[(CMD_REFRESH, i18n::tr().refresh), (0, ""), (CMD_QUIT, i18n::tr().quit)]) {
                             CMD_REFRESH => request_refresh(true),
                             CMD_QUIT => PostQuitMessage(0),
                             _ => {}
@@ -767,7 +789,7 @@ unsafe extern "system" fn app_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 .flatten();
                 if let Some(f) = flyout {
                     tray::enable_dark_menus();
-                    let dark = th.apps_dark as i32;
+                    let dark = th.taskbar_dark as i32;
                     DwmSetWindowAttribute(f, DWMWA_USE_IMMERSIVE_DARK_MODE as _, &dark as *const i32 as _, 4);
                     InvalidateRect(f, null_mut(), 0);
                 }
