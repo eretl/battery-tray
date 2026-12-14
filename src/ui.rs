@@ -491,18 +491,19 @@ pub fn tray_icon(n: usize, kind: Option<Kind>, state: Option<State>, t: &Theme) 
             number(&mut c, 2.5, 6.3, 11.0, 7.4);
         }
         Some(Kind::Headset) => {
-            // Headband: outline of a tall rounded rect, bottom half removed.
-            outline(&mut c, &[(0.0, 0.0, 16.0, 18.0, 8.0)]);
-            c.poly(&rect_pts(0.0, 9.0 * u, n as f32, 7.0 * u), ink, true);
-            // Ear cups (filled, like the Fluent headphone glyph); ⚡ replaces the right one.
-            c.rect(0.0, 8.0 * u, 3.6 * u, 8.0 * u, 1.5 * u, ink);
+            // Headband arc over slim ear cups; the number fills the space between them.
+            outline(&mut c, &[(0.0, 0.0, 16.0, 20.0, 8.0)]);
+            c.poly(&rect_pts(0.0, 9.5 * u, n as f32, 7.0 * u), ink, true);
+            c.rect(0.0, 9.0 * u, 2.4 * u, 7.0 * u, 1.0 * u, ink);
             if charging {
-                c.poly(&rect_pts(12.0 * u, 7.5 * u, 4.0 * u, 8.5 * u), ink, true);
-                c.bolt(11.8 * u, 8.0 * u, 4.2 * u, 8.0 * u, ink, 0.0);
+                // ⚡ replaces the right ear cup.
+                c.poly(&rect_pts(12.6 * u, 8.5 * u, 3.4 * u, 7.5 * u), ink, true);
+                c.bolt(12.4 * u, 8.8 * u, 3.6 * u, 7.2 * u, ink, 0.0);
+                number(&mut c, 2.6, 2.6, 10.2, 13.4);
             } else {
-                c.rect(12.4 * u, 8.0 * u, 3.6 * u, 8.0 * u, 1.5 * u, ink);
+                c.rect(13.6 * u, 9.0 * u, 2.4 * u, 7.0 * u, 1.0 * u, ink);
+                number(&mut c, 2.6, 2.6, 10.8, 13.4);
             }
-            number(&mut c, 4.0, 5.2, 8.0, 9.6);
         }
         Some(Kind::Gamepad) => {
             // ⚡ replaces the right grip while charging.
