@@ -116,7 +116,8 @@ fn flyout_frames() {
 }
 
 /// The week chart draws up to ~7 × 300 samples (one per 10 min and every level change):
-/// thinned to one point per pixel column, it stays as fast as the 24 h chart.
+/// thinned to one point per pixel column, a frame takes ~5 ms. The budget is 4× that, like
+/// the others, so slower CI runners pass.
 #[cfg(not(debug_assertions))]
 #[test]
 fn week_chart_frames() {
@@ -162,7 +163,7 @@ fn week_chart_frames() {
             let mut c = Canvas::new((ui::FLYOUT_W * s) as usize, (ui::details_height() * s) as usize);
             std::hint::black_box(ui::render_flyout(&mut c, s, &theme, false, &model));
         });
-        within(&format!("details {span:?} with a full week at 200%"), took, Duration::from_millis(10));
+        within(&format!("details {span:?} with a full week at 200%"), took, Duration::from_millis(20));
     }
 }
 
