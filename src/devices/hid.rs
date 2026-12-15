@@ -14,6 +14,7 @@ pub struct HidSpec {
     pub vid: u16,
     pub pid: u16,
     /// USB interface number, top-level usage page and usage of the HID collection to open.
+    /// `usage_page` 0: any vendor-defined collection (page FF00 and up) on the interface.
     pub interface: i32,
     pub usage_page: u16,
     pub usage: u16,
@@ -59,8 +60,7 @@ impl Hid {
                 d.vendor_id() == spec.vid
                     && d.product_id() == spec.pid
                     && d.interface_number() == spec.interface
-                    && d.usage_page() == spec.usage_page
-                    && d.usage() == spec.usage
+                    && matches_usage(spec, d.usage_page(), d.usage())
             })?;
         let path = info.path().to_owned();
         let dev = info.open_device(api).ok();
@@ -68,6 +68,30 @@ impl Hid {
         self.missing[i] = dev.is_none();
         dev
     }
+}
+
+fn matches_usage(spec: &HidSpec, page: u16, usage: u16) -> bool {
+    match spec.usage_page {
+        0 => page >= 0xFF00,
+        p => page == p && usage == spec.usage,
+    }
+}
+
+/// One reading per device name: a device with several entries (its dongle and its
+/// cable, editions with their own USB IDs) is listed once, connected if any entry is.
+pub fn merge_by_name(readings: Vec<Reading>) -> Vec<Reading> {
+    let mut out: Vec<Reading> = Vec::new();
+    for r in readings {
+        match out.iter_mut().find(|o| o.name == r.name) {
+            Some(o) => {
+                if o.state.is_none() {
+                    o.state = r.state;
+                }
+            }
+            None => out.push(r),
+        }
+    }
+    out
 }
 
 impl Provider for Hid {
@@ -82,10 +106,12 @@ impl Provider for Hid {
                 .collect();
             running.into_iter().map(|h| h.and_then(|h| h.join().ok().flatten())).collect()
         });
-        self.specs
-            .iter()
-            .zip(states)
-            .map(|(spec, state)| Reading { kind: spec.kind, name: spec.name.into(), state })
-            .collect()
+        merge_by_name(
+            self.specs
+                .iter()
+                .zip(states)
+                .map(|(spec, state)| Reading { kind: spec.kind, name: spec.name.into(), state })
+                .collect(),
+        )
     }
 }

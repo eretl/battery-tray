@@ -7,6 +7,8 @@
 
 mod bluetooth;
 mod hid;
+#[cfg(test)]
+pub use hid::merge_by_name;
 mod logitech;
 mod steelseries;
 mod valve;
@@ -65,6 +67,10 @@ pub const HID_DEVICES: &[hid::HidSpec] = &[
     logitech::G305,
     logitech::PRO_X_2,
     steelseries::ARCTIS_NOVA_7X_GEN2,
+    steelseries::AEROX_3_WIRELESS_DONGLE,
+    steelseries::AEROX_3_WIRELESS_CABLE,
+    steelseries::AEROX_3_WIRELESS_DRAGON_LORE_DONGLE,
+    steelseries::AEROX_3_WIRELESS_DRAGON_LORE_CABLE,
 ];
 
 /// All add-ins, in the order their devices are listed.

@@ -318,3 +318,20 @@ fn tray_style_is_per_device_with_a_default() {
     assert_eq!(crate::tray_style_of("Pad", Ring, &styles), Number);
     assert_eq!(crate::tray_style_of("Other", Ring, &styles), Ring, "default for devices without a choice");
 }
+
+#[test]
+fn a_device_with_several_usb_ids_is_listed_once() {
+    use crate::devices::merge_by_name;
+    let r = merge_by_name(vec![
+        offline(Kind::Mouse, "Aerox"),                // dongle: not plugged in
+        dev(Kind::Mouse, "Aerox", 80, true),          // cable: connected
+        offline(Kind::Mouse, "Aerox"),                // another edition's IDs
+        dev(Kind::Headset, "Arctis", 50, false),
+    ]);
+    assert_eq!(r.len(), 2);
+    assert_eq!((r[0].name.as_str(), r[0].state.map(|s| s.level)), ("Aerox", Some(80)));
+    assert_eq!(r[1].name, "Arctis");
+    let r = merge_by_name(vec![offline(Kind::Mouse, "Aerox"), offline(Kind::Mouse, "Aerox")]);
+    assert_eq!(r.len(), 1);
+    assert!(r[0].state.is_none());
+}
