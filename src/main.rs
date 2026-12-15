@@ -174,6 +174,10 @@ struct App {
     pressed: Option<usize>,
     focus: Option<usize>,
     focus_visible: bool,
+    /// The mouse over the flyout (physical px), and where over the history chart it shows
+    /// a reading (from the last paint).
+    pointer: Option<(f32, f32)>,
+    chart: Option<[f32; 4]>,
     /// Device list scroll offset and its limit (logical px), and its visible band (physical px).
     scroll: f32,
     max_scroll: f32,
@@ -956,6 +960,7 @@ fn open_flyout(anchor: RECT, keyboard: bool) {
             a.flyout = hwnd;
             a.acrylic = acrylic;
             a.hover = None;
+            a.pointer = None;
             a.pressed = None;
             a.scroll = 0.0;
             a.focus = keyboard.then_some(0);
@@ -1069,6 +1074,7 @@ fn paint_flyout(hwnd: HWND) {
                 hover: a.hover,
                 pressed: a.pressed,
                 focus: if a.focus_visible { a.focus } else { None },
+                pointer: a.pointer,
                 scroll: a.scroll,
                 estimates: &estimates,
                 history: samples,
@@ -1079,6 +1085,7 @@ fn paint_flyout(hwnd: HWND) {
             };
             let out = ui::render_flyout(&mut c, s, &t, a.acrylic, &model);
             a.targets = out.targets;
+            a.chart = out.chart;
             if let Some(want) = a.refocus.take() {
                 // The same control if it is still there (‹ › stepping through days), else
                 // the switch's segment for what is shown now.
@@ -1127,10 +1134,23 @@ pub fn blit_bgra(hdc: HDC, w: i32, h: i32, pixels: &[u8]) {
 }
 
 fn target_at(a: &App, lparam: LPARAM) -> Option<usize> {
-    let x = (lparam & 0xFFFF) as i16 as f32;
-    let y = ((lparam >> 16) & 0xFFFF) as i16 as f32;
+    let (x, y) = point_of(lparam);
     // Last match = drawn last = on top (a row's details button over the row).
     a.targets.iter().rposition(|t| t.hit(x, y))
+}
+
+/// The client-area point in a mouse message.
+fn point_of(lparam: LPARAM) -> (f32, f32) {
+    ((lparam & 0xFFFF) as i16 as f32, ((lparam >> 16) & 0xFFFF) as i16 as f32)
+}
+
+/// Whether the history chart must be redrawn for the mouse moving from `from` to `to`:
+/// it shows a reading where the mouse is while it is over `chart`.
+fn chart_moved(chart: Option<[f32; 4]>, from: Option<(f32, f32)>, to: Option<(f32, f32)>) -> bool {
+    let inside = |p: Option<(f32, f32)>| {
+        matches!((chart, p), (Some([x, y, w, h]), Some((px, py))) if px >= x && px <= x + w && py >= y && py <= y + h)
+    };
+    from != to && (inside(from) || inside(to))
 }
 
 /// `visible`: show "Refreshing…" (user-initiated); device events refresh quietly.
@@ -1705,7 +1725,9 @@ unsafe extern "system" fn flyout_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
             WM_MOUSEMOVE => {
                 let changed = with_app(|a| {
                     let h = target_at(a, lparam);
-                    let changed = a.hover != h;
+                    let p = Some(point_of(lparam));
+                    let changed = a.hover != h || chart_moved(a.chart, a.pointer, p);
+                    a.pointer = p;
                     a.hover = h;
                     if a.pressed.is_some() && a.pressed != h {
                         a.pressed = None;
@@ -1730,6 +1752,7 @@ unsafe extern "system" fn flyout_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
             WM_MOUSELEAVE => {
                 with_app(|a| {
                     a.hover = None;
+                    a.pointer = None;
                     a.pressed = None;
                 });
                 InvalidateRect(hwnd, null_mut(), 0);
@@ -2187,6 +2210,8 @@ fn main() {
             pressed: None,
             focus: None,
             focus_visible: false,
+            pointer: None,
+            chart: None,
             scroll: 0.0,
             max_scroll: 0.0,
             list_band: [0.0; 2],

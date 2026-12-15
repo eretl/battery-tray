@@ -117,6 +117,7 @@ fn flyout_frames() {
             hover: None,
             pressed: None,
             focus: None,
+            pointer: None,
             scroll: 0.0,
             estimates: &estimates,
             history: &[],
@@ -136,7 +137,8 @@ fn flyout_frames() {
 
 /// The week chart draws up to ~7 × 300 samples (one per 10 min and every level change):
 /// thinned to one point per pixel column, a frame takes ~5 ms. The budget is 4× that, like
-/// the others, so slower CI runners pass.
+/// the others, so slower CI runners pass. Measured with the mouse over the chart (the
+/// reading's label): each mouse move there redraws the flyout.
 #[cfg(not(debug_assertions))]
 #[test]
 fn week_chart_frames() {
@@ -152,7 +154,7 @@ fn week_chart_frames() {
         .collect();
     let update = crate::updater::Status::Idle;
     for span in [ui::Span::Week, ui::Span::Day(1), ui::Span::Day(0)] {
-        let model = FlyoutModel {
+        let mut model = FlyoutModel {
             view: View::Details(0),
             readings: &readings,
             status: "",
@@ -169,6 +171,7 @@ fn week_chart_frames() {
             hover: None,
             pressed: None,
             focus: None,
+            pointer: None,
             scroll: 0.0,
             estimates: &[],
             history: &history,
@@ -178,10 +181,12 @@ fn week_chart_frames() {
             update: &update,
         };
         let s = 2.0;
+        let new_canvas = || Canvas::new((ui::FLYOUT_W * s) as usize, (ui::details_height() * s) as usize);
+        let [x, y, w, h] = ui::render_flyout(&mut new_canvas(), s, &theme, false, &model).chart.expect("a chart");
+        model.pointer = Some((x + w / 3.0, y + h / 2.0));
         within(&format!("details {span:?} with a full week at 200%"), Duration::from_millis(20), || {
             avg(10, || {
-                let mut c = Canvas::new((ui::FLYOUT_W * s) as usize, (ui::details_height() * s) as usize);
-                std::hint::black_box(ui::render_flyout(&mut c, s, &theme, false, &model));
+                std::hint::black_box(ui::render_flyout(&mut new_canvas(), s, &theme, false, &model));
             })
         });
     }
@@ -290,6 +295,7 @@ fn settings_with_many_devices() {
         hover: None,
         pressed: None,
         focus: None,
+        pointer: None,
         scroll: 2000.0,
         estimates: &estimates,
         history: &[],

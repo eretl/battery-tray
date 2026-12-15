@@ -44,6 +44,7 @@ fn flyout(view: View, readings: &[crate::Reading], expanded: Option<usize>) -> i
             hover: None,
             pressed: None,
             focus: None,
+            pointer: None,
             scroll: 0.0,
             estimates: &estimates,
             history: &[],

@@ -1017,6 +1017,9 @@ pub struct FlyoutModel<'a> {
     pub pressed: Option<usize>,
     /// Keyboard focus, only when it should be drawn.
     pub focus: Option<usize>,
+    /// The mouse, physical px, while it is over the flyout: over the history chart it
+    /// shows the time and level at that point.
+    pub pointer: Option<(f32, f32)>,
     /// Scroll offset of the device list, logical px.
     pub scroll: f32,
     /// Time-left text per reading ("About 9 h left").
@@ -1039,6 +1042,8 @@ pub struct FlyoutOut {
     pub max_scroll: f32,
     /// The list's visible band (top, bottom) in physical px.
     pub list_band: [f32; 2],
+    /// Where the mouse shows a reading of the history chart (x, y, w, h), physical px.
+    pub chart: Option<[f32; 4]>,
 }
 
 /// Collects targets in paint order and tells the caller whether each is hovered/pressed.
@@ -1049,6 +1054,8 @@ struct Targets<'a> {
     /// While drawing a scrolled list: (offset added to y, visible band).
     scrolled: Option<(f32, [f32; 2])>,
     _m: std::marker::PhantomData<&'a ()>,
+    /// See `FlyoutOut::chart`.
+    chart: Option<[f32; 4]>,
 }
 
 impl Targets<'_> {
@@ -1162,7 +1169,7 @@ pub fn render_flyout(c: &mut Canvas, s: f32, t: &Theme, acrylic: bool, m: &Flyou
     } else if t.tint[3] > 0.0 {
         c.fill(t.tint);
     }
-    let mut tg = Targets { list: Vec::new(), hover: m.hover, pressed: m.pressed, scrolled: None, _m: std::marker::PhantomData };
+    let mut tg = Targets { list: Vec::new(), hover: m.hover, pressed: m.pressed, scrolled: None, _m: std::marker::PhantomData, chart: None };
     let (max_scroll, list_band) = match m.view {
         View::Main => render_main(c, s, t, m, &mut tg),
         View::Settings => render_settings(c, s, t, m, &mut tg),
@@ -1174,7 +1181,7 @@ pub fn render_flyout(c: &mut Canvas, s: f32, t: &Theme, acrylic: bool, m: &Flyou
         c.ring(x - g, y - g, w + 2.0 * g, h + 2.0 * g, r + g, 2.0 * s, t.focus_outer);
         c.ring(x, y, w, h, r, s, t.focus_inner);
     }
-    FlyoutOut { targets: tg.list, max_scroll, list_band }
+    FlyoutOut { targets: tg.list, max_scroll, list_band, chart: tg.chart }
 }
 
 fn render_main(c: &mut Canvas, s: f32, t: &Theme, m: &FlyoutModel, tg: &mut Targets) -> (f32, [f32; 2]) {
@@ -1862,7 +1869,76 @@ fn render_details(c: &mut Canvas, s: f32, t: &Theme, m: &FlyoutModel, i: usize, 
             }
         }
     }
+
+    // The mouse over the chart: a line at that moment, the level there, and a label with
+    // the time ("14:30", "Tue 14:30" in the week) and level. Not past now.
+    let zone = [gx0, gy0 - 8.0 * s, gx1 - gx0, ly + 8.0 * s - (gy0 - 8.0 * s)];
+    tg.chart = Some(zone);
+    let inside = |(px, py): (f32, f32)| px >= zone[0] && px <= zone[0] + zone[2] && py >= zone[1] && py <= zone[1] + zone[3];
+    if let Some((px, _)) = m.pointer.filter(|&p| inside(p)) {
+        // Rounded to a step no finer than a physical pixel: 5 min on a day, 30 on the week.
+        let per_px = (t1 - t0) as f32 / (gx1 - gx0).max(1.0);
+        let step = [60u64, 300, 600, 900, 1800, 3600].into_iter().find(|&st| st as f32 >= per_px).unwrap_or(3600);
+        let raw = ((px - gx0) / (gx1 - gx0)).clamp(0.0, 1.0) as f64 * (t1 - t0) as f64;
+        let tm = (t0 + ((raw / step as f64).round() as u64 * step)).min(t1);
+        // The chart's right edge is the end of its last day: 24:00.
+        let day = days.iter().find(|d| d.start <= tm && tm < d.end).or_else(|| days.iter().find(|d| d.end == tm));
+        if let Some(day) = day.filter(|_| tm <= m.now) {
+            // Clock time from the day's start, like the axis (off by the jump on the day
+            // a daylight saving change happens, after it).
+            let secs = tm - day.start;
+            let clock = format!("{}:{:02}", secs / 3600, secs / 60 % 60);
+            let time = if span == Span::Week { format!("{} {clock}", day.short) } else { clock };
+            let value = chart_value(&runs, tm);
+            let mx = xat(tm).round();
+            c.rect(mx, gy0, s.max(1.0), gy1 - gy0, 0.0, t.text3);
+            let bg = over(over(t.card, t.card_stroke), t.fallback_bg);
+            let dot_y = value.map(|(level, _)| gy1 - (gy1 - gy0) * level / 100.0);
+            if let Some(dy) = dot_y {
+                c.rect(mx - 5.0 * s, dy - 5.0 * s, 10.0 * s, 10.0 * s, 5.0 * s, bg);
+                c.rect(mx - 3.5 * s, dy - 3.5 * s, 7.0 * s, 7.0 * s, 3.5 * s, t.accent);
+            }
+            let pct = value.map(|(level, _)| format!("{}%", level.round() as u8));
+            let charging = value.is_some_and(|(_, ch)| ch);
+            let pad = 8.0 * s;
+            let tw = measure(&fo.regular, 12.0 * s, &time);
+            let pw = pct.as_deref().map_or(0.0, |p| measure(&fo.semibold, 12.0 * s, p) + 8.0 * s);
+            let bw_ = if charging { 10.0 * s } else { 0.0 };
+            let (bw, bh) = (tw + pw + bw_ + 2.0 * pad, 24.0 * s);
+            let bx = (mx - bw / 2.0).clamp(gx0, (gx1 - bw).max(gx0));
+            // Above the dot, or below it near the top; at the top without a level.
+            let by = match dot_y {
+                Some(dy) if dy - 10.0 * s - bh >= gy0 - 8.0 * s => dy - 10.0 * s - bh,
+                Some(dy) => dy + 10.0 * s,
+                None => gy0,
+            };
+            c.ring(bx, by, bw, bh, 4.0 * s, s, t.card_stroke);
+            c.rect(bx + s, by + s, bw - 2.0 * s, bh - 2.0 * s, 3.0 * s, bg);
+            let base = by + bh / 2.0 + 4.0 * s;
+            let mut tx = bx + pad;
+            c.text(&fo.regular, 12.0 * s, tx, base, &time, t.text2);
+            tx += tw + 8.0 * s;
+            if charging {
+                c.bolt(tx, by + 6.5 * s, 7.0 * s, 11.0 * s, t.text, 0.0);
+                tx += bw_;
+            }
+            if let Some(p) = &pct {
+                c.text(&fo.semibold, 12.0 * s, tx, base, p, t.text);
+            }
+        }
+    }
     (0.0, [0.0, 0.0])
+}
+
+/// The level (and whether charging) the chart's line shows at `tm`, interpolated between
+/// its points; None where there is no line (a gap, before the history, after now).
+pub fn chart_value(runs: &[Vec<ChartPoint>], tm: u64) -> Option<(f32, bool)> {
+    let run = runs.iter().find(|r| r.first().is_some_and(|p| p.t <= tm) && r.last().is_some_and(|p| tm <= p.t))?;
+    let k = run.partition_point(|p| p.t <= tm);
+    let a = &run[k.saturating_sub(1)];
+    let Some(b) = run.get(k) else { return Some((a.level, a.charging)) };
+    let f = (tm - a.t) as f32 / (b.t - a.t).max(1) as f32;
+    Some((a.level + (b.level - a.level) * f, a.charging))
 }
 
 #[cfg(test)]
@@ -1876,6 +1952,22 @@ mod chart_tests {
 
     fn levels(run: &[ChartPoint]) -> Vec<(u64, f32)> {
         run.iter().map(|p| (p.t, p.level)).collect()
+    }
+
+    #[test]
+    fn the_level_at_a_time_is_read_off_the_line() {
+        use super::chart_value;
+        let p = |t, level, charging| ChartPoint { t, level, charging, cut: false };
+        let runs = vec![vec![p(100, 80.0, false), p(200, 60.0, true), p(300, 70.0, true)], vec![p(1000, 50.0, false), p(1100, 40.0, false)]];
+        assert_eq!(chart_value(&runs, 100), Some((80.0, false)));
+        assert_eq!(chart_value(&runs, 150), Some((70.0, false)), "halfway between two points");
+        assert_eq!(chart_value(&runs, 250), Some((65.0, true)), "charging from the point before");
+        assert_eq!(chart_value(&runs, 300), Some((70.0, true)), "the run's last point");
+        assert_eq!(chart_value(&runs, 1050), Some((45.0, false)), "the second run");
+        for none in [0, 99, 301, 999, 1101] {
+            assert_eq!(chart_value(&runs, none), None, "{none}: no line there");
+        }
+        assert_eq!(chart_value(&[], 100), None);
     }
 
     #[test]

@@ -42,12 +42,14 @@ struct Case<'a> {
     update: Status,
     scroll: f32,
     span: ui::Span,
+    /// The mouse over the history chart: how far across it (0–1) and down it (0–1).
+    pointer: Option<(f32, f32)>,
 }
 
 impl Case<'_> {
     fn label(&self) -> String {
         format!(
-            "{} {:?} {:?} x{} {} {} devices{} scroll {}",
+            "{} {:?} {:?} x{} {} {} devices{} scroll {}{}",
             self.lang,
             self.view,
             self.span,
@@ -55,7 +57,8 @@ impl Case<'_> {
             if self.dark { "dark" } else { "light" },
             self.readings.len(),
             self.expanded.map_or(String::new(), |e| format!(", device {e} open")),
-            self.scroll
+            self.scroll,
+            self.pointer.map_or(String::new(), |p| format!(", mouse at {p:?}"))
         )
     }
 }
@@ -93,7 +96,7 @@ fn render(case: &Case) -> Rendered {
         View::Details(_) => ui::details_height(),
     };
     let (w, h) = ((ui::FLYOUT_W * case.scale).round() as usize, (h * case.scale).round() as usize);
-    let model = FlyoutModel {
+    let mut model = FlyoutModel {
         view: case.view,
         readings: case.readings,
         status: &status,
@@ -110,6 +113,7 @@ fn render(case: &Case) -> Rendered {
         hover: None,
         pressed: None,
         focus: None,
+        pointer: None,
         scroll: case.scroll,
         estimates: &estimates,
         history: &history,
@@ -118,6 +122,11 @@ fn render(case: &Case) -> Rendered {
         now,
         update: &case.update,
     };
+    if let Some((fx, fy)) = case.pointer {
+        // Where the chart is comes from a first rendering.
+        let [x, y, cw, ch] = ui::render_flyout(&mut Canvas::new(w, h), case.scale, &theme, false, &model).chart.expect("a chart");
+        model.pointer = Some((x + cw * fx, y + ch * fy));
+    }
     let mut shown = Canvas::new(w, h);
     let out = ui::render_flyout(&mut shown, case.scale, &theme, false, &model);
     let mut bare = Canvas::new(w, h);
@@ -236,7 +245,7 @@ fn langs() -> Vec<&'static str> {
 }
 
 fn base(lang: &'static str, view: View, readings: &'static [Reading]) -> Case<'static> {
-    Case { lang, scale: 1.0, dark: true, accent_taskbar: false, view, readings, expanded: None, update: Status::Idle, scroll: 0.0, span: ui::Span::Day(0) }
+    Case { lang, scale: 1.0, dark: true, accent_taskbar: false, view, readings, expanded: None, update: Status::Idle, scroll: 0.0, span: ui::Span::Day(0), pointer: None }
 }
 
 /// A week of days ending at `now`, with names as long as Windows gives in the built-in
@@ -322,6 +331,12 @@ fn details_week_and_day_views() {
             }
             // Offline device: no line on to now.
             cases.push(Case { span, ..base(lang, View::Details(3), devices(1)) });
+            // The mouse over the chart: the reading's label, near each edge and the middle,
+            // high and low (it moves below a high dot).
+            for (k, pointer) in [(0.0, 0.5), (0.25, 0.1), (0.5, 0.9), (1.0, 0.5)].into_iter().enumerate() {
+                let (scale, dark) = [(1.0, true), (1.5, false), (2.0, true), (1.25, false)][k];
+                cases.push(Case { span, scale, dark, pointer: Some(pointer), ..base(lang, View::Details(0), devices(1)) });
+            }
         }
     }
     run_cases(cases);
@@ -344,6 +359,43 @@ fn details_open_on_today_with_a_switch_to_the_week() {
     assert_eq!(steps(0), vec![Action::Span(Span::Day(1))], "today: only the day before");
     assert_eq!(steps(3), vec![Action::Span(Span::Day(4)), Action::Span(Span::Day(2))]);
     assert_eq!(steps(6), vec![Action::Span(Span::Day(5))], "a week ago: no earlier day");
+}
+
+/// The mouse over the chart shows the time there and the level of the line.
+#[test]
+fn hovering_the_chart_shows_the_time_and_level() {
+    let texts = |span, pointer| {
+        render(&Case { span, pointer, ..base("en", View::Details(0), devices(0)) }).shown.runs.iter().map(|t| t.text.clone()).collect::<Vec<_>>()
+    };
+    // What the mouse adds: texts not in the same view without it.
+    let added = |span, pointer| {
+        let mut plain = texts(span, None);
+        let mut extra = Vec::new();
+        for t in texts(span, pointer) {
+            match plain.iter().position(|p| *p == t) {
+                Some(k) => {
+                    plain.remove(k);
+                }
+                None => extra.push(t),
+            }
+        }
+        extra
+    };
+    // The middle of yesterday: 12:00, on the line (the test history runs through it).
+    let day = added(ui::Span::Day(1), Some((0.5, 0.5)));
+    assert_eq!(day.len(), 2, "{day:?}");
+    assert_eq!(day[0], "12:00");
+    assert!(day[1].ends_with('%') && day[1].len() <= 4, "the level there: {day:?}");
+    // The week: the day's name with the time. The test week starts on a Thursday.
+    let week = added(ui::Span::Week, Some((0.5 / 7.0, 0.5)));
+    assert_eq!(week.first().map(String::as_str), Some("Thu 12:00"), "{week:?}");
+    // Nothing outside the chart, or past now (today ends at 8:00).
+    for outside in [(0.5, -0.5), (-0.2, 0.5), (0.5, 1.5)] {
+        assert!(added(ui::Span::Day(1), Some(outside)).is_empty(), "{outside:?}: outside the chart");
+    }
+    assert!(added(ui::Span::Day(0), Some((0.9, 0.5))).is_empty(), "past now: nothing to show");
+    let morning = added(ui::Span::Day(0), Some((0.25, 0.5)));
+    assert!(morning.len() == 2 && morning[0] == "6:00", "this morning: {morning:?}");
 }
 
 #[test]
@@ -385,6 +437,7 @@ fn no_days_means_an_empty_chart() {
         hover: None,
         pressed: None,
         focus: None,
+        pointer: None,
         scroll: 0.0,
         estimates: &[],
         history: &[],

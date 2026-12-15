@@ -354,3 +354,18 @@ fn a_device_with_several_usb_ids_is_listed_once() {
     assert_eq!(r.len(), 1);
     assert!(r[0].state.is_none());
 }
+
+/// A mouse move redraws the flyout for the chart's reading only when the mouse is or was
+/// over the chart, and has moved.
+#[test]
+fn chart_reading_redraws_only_over_the_chart() {
+    let chart = Some([100.0, 200.0, 300.0, 150.0]);
+    let (inside, inside2, outside) = (Some((150.0, 250.0)), Some((151.0, 250.0)), Some((50.0, 50.0)));
+    assert!(crate::chart_moved(chart, inside, inside2), "moving over the chart");
+    assert!(crate::chart_moved(chart, outside, inside), "onto it");
+    assert!(crate::chart_moved(chart, inside, outside), "off it: the label goes");
+    assert!(crate::chart_moved(chart, inside, None), "out of the flyout");
+    assert!(!crate::chart_moved(chart, outside, Some((60.0, 50.0))), "elsewhere");
+    assert!(!crate::chart_moved(chart, inside, inside), "not moved");
+    assert!(!crate::chart_moved(None, inside, inside2), "no chart in this view");
+}

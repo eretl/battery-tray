@@ -63,19 +63,22 @@ pub fn run_tool(args: &[String]) -> bool {
         let status = format!("{}\n{}", i18n::tr().updated.replace("{}", &now_hhmm()), i18n::tr().pin_hint);
         let visible = readings.iter().filter(|r| !hidden.contains(&r.name)).count();
         let views = [
-            ("main", ui::View::Main, ui::main_height(visible), updater::Status::Idle, None, ui::Span::Day(0)),
-            ("settings", ui::View::Settings, ui::settings_height(readings.len(), false), updater::Status::UpToDate, None, ui::Span::Day(0)),
-            ("settings-open", ui::View::Settings, ui::settings_height(readings.len(), true), updater::Status::UpToDate, Some(0), ui::Span::Day(0)),
-            ("details", ui::View::Details(0), ui::details_height(), updater::Status::Idle, None, ui::Span::Day(0)),
-            ("details-week", ui::View::Details(0), ui::details_height(), updater::Status::Idle, None, ui::Span::Week),
-            ("details-day", ui::View::Details(0), ui::details_height(), updater::Status::Idle, None, ui::Span::Day(1)),
+            ("main", ui::View::Main, ui::main_height(visible), updater::Status::Idle, None, ui::Span::Day(0), None),
+            ("settings", ui::View::Settings, ui::settings_height(readings.len(), false), updater::Status::UpToDate, None, ui::Span::Day(0), None),
+            ("settings-open", ui::View::Settings, ui::settings_height(readings.len(), true), updater::Status::UpToDate, Some(0), ui::Span::Day(0), None),
+            ("details", ui::View::Details(0), ui::details_height(), updater::Status::Idle, None, ui::Span::Day(0), None),
+            ("details-week", ui::View::Details(0), ui::details_height(), updater::Status::Idle, None, ui::Span::Week, None),
+            ("details-day", ui::View::Details(0), ui::details_height(), updater::Status::Idle, None, ui::Span::Day(1), None),
+            // The mouse over the chart (across, down): the reading's label.
+            ("details-hover", ui::View::Details(0), ui::details_height(), updater::Status::Idle, None, ui::Span::Day(1), Some((0.6, 0.5))),
+            ("details-week-hover", ui::View::Details(0), ui::details_height(), updater::Status::Idle, None, ui::Span::Week, Some((0.45, 0.5))),
         ];
         let days = calendar::week(history::now());
-        for (name, view, h, update, expanded, span) in views {
+        for (name, view, h, update, expanded, span, pointer) in views {
             let (w, h) = ((ui::FLYOUT_W * scale).round() as usize, (h * scale).round() as usize);
             let mut c = ui::Canvas::new(w, h);
             let samples = readings.first().map_or(&[][..], |r| hist.samples(&r.name));
-            let model = ui::FlyoutModel {
+            let mut model = ui::FlyoutModel {
                 view,
                 readings: &readings,
                 status: &status,
@@ -92,6 +95,7 @@ pub fn run_tool(args: &[String]) -> bool {
                 hover: None,
                 pressed: None,
                 focus: None,
+                pointer: None,
                 scroll: 0.0,
                 estimates: &estimates,
                 history: if matches!(view, ui::View::Details(_)) { samples } else { &[] },
@@ -100,6 +104,12 @@ pub fn run_tool(args: &[String]) -> bool {
                 now: history::now(),
                 update: &update,
             };
+            if let Some((fx, fy)) = pointer {
+                // Where the chart is comes from a first rendering.
+                if let Some([x, y, cw, ch]) = ui::render_flyout(&mut ui::Canvas::new(w, h), scale, &t, false, &model).chart {
+                    model.pointer = Some((x + cw * fx, y + ch * fy));
+                }
+            }
             ui::render_flyout(&mut c, scale, &t, false, &model);
             let _ = std::fs::write(format!("{dir}/{name}_{w}x{h}.bgra"), c.to_bgra_premul());
         }
