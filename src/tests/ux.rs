@@ -182,6 +182,10 @@ fn check(r: &Rendered) -> Vec<String> {
     // Text overlapping other text (1 px slack for touching boxes).
     for (i, a) in runs.iter().enumerate() {
         for b in &runs[i + 1..] {
+            // Layers of one icon (a filled pin: fill under outline), same place and colour.
+            if a.icon && b.icon && a.rect == b.rect && a.color == b.color {
+                continue;
+            }
             let ix = (a.rect[0] + a.rect[2]).min(b.rect[0] + b.rect[2]) - a.rect[0].max(b.rect[0]);
             let iy = (a.rect[1] + a.rect[3] * 0.9).min(b.rect[1] + b.rect[3] * 0.9) - (a.rect[1] + a.rect[3] * 0.1).max(b.rect[1] + b.rect[3] * 0.1);
             if ix > 1.0 && iy > 1.0 {
@@ -377,6 +381,29 @@ fn details_open_on_today_with_a_switch_to_the_week() {
     assert_eq!(steps(6), vec![Action::Span(Span::Day(5))], "a week ago: no earlier day");
 }
 
+/// Charging stretches are drawn in green (the theme's success colour), the rest in the
+/// accent colour. The test history charges this morning, not a week ago.
+#[test]
+fn charging_is_drawn_in_green() {
+    let greens = |span, dark| {
+        let r = render(&Case { span, dark, ..base("en", View::Details(0), devices(0)) });
+        let near = |a: ui::Rgba, b: ui::Rgba| (0..3).all(|k| (a[k] - b[k]).abs() < 0.02);
+        let mut n = 0;
+        for y in 0..r.shown.h {
+            for x in 0..r.shown.w {
+                if near(r.shown.pixel_over(x, y, r.theme.fallback_bg), r.theme.success) {
+                    n += 1;
+                }
+            }
+        }
+        n
+    };
+    for dark in [true, false] {
+        assert!(greens(ui::Span::Day(0), dark) > 20, "a charging stretch this morning (dark {dark})");
+        assert_eq!(greens(ui::Span::Day(6), dark), 0, "no charging a week ago (dark {dark})");
+    }
+}
+
 /// The mouse over the chart shows the time there and the level of the line.
 #[test]
 fn hovering_the_chart_shows_the_time_and_level() {
@@ -487,11 +514,13 @@ fn details_have_pin_and_settings_buttons_beside_the_title() {
         let title = r.shown.runs.iter().find(|t| t.rect[1] < 50.0 * r.scale && !t.icon).expect("title");
         assert!(title.rect[0] + title.rect[2] <= pin.rect[0], "{lang}: the title runs under the pin button");
     }
-    // Filled pin (accent) for a pinned device, outline for the others. The renders pin
-    // the first device.
+    // Filled pin (the fill under the outline, in accent) for a pinned device, the outline
+    // for the others. The renders pin the first device. Not E842: only the pin's head.
     let icons = |i| render(&base("en", View::Details(i), devices(1))).shown.runs.iter().filter(|t| t.icon).map(|t| t.text.clone()).collect::<Vec<_>>();
-    assert!(icons(0).contains(&"\u{E842}".to_string()), "pinned: {:?}", icons(0));
-    assert!(icons(1).contains(&"\u{E718}".to_string()) && !icons(1).contains(&"\u{E842}".to_string()), "not pinned: {:?}", icons(1));
+    let has = |i, g: &str| icons(i).iter().any(|t| t == g);
+    assert!(has(0, "\u{E841}") && has(0, "\u{E718}"), "pinned: {:?}", icons(0));
+    assert!(has(1, "\u{E718}") && !has(1, "\u{E841}"), "not pinned: {:?}", icons(1));
+    assert!(!has(0, "\u{E842}") && !has(1, "\u{E842}"), "no head-only pin");
 }
 
 /// A main view card opens the device's details; only its pin button pins it. The pin
@@ -512,7 +541,8 @@ fn cards_open_details_and_only_the_pin_pins() {
     let pins = |hover| {
         let r = render(&Case { hover, ..base("en", View::Main, devices(0)) });
         let n = |g: &str| r.shown.runs.iter().filter(|t| t.text == g).count();
-        (n("\u{E842}"), n("\u{E718}"))
+        // Filled pins (fill and outline), and outline-only pins.
+        (n("\u{E841}"), n("\u{E718}") - n("\u{E841}"))
     };
     assert_eq!(pins(None), (1, 0), "only the pinned device shows its pin");
     assert_eq!(pins(Some(Details(1))), (1, 1), "the card under the mouse shows its pin");

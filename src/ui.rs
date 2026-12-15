@@ -587,6 +587,8 @@ pub struct Theme {
     pub focus_inner: Rgba,
     pub caution: Rgba,
     pub critical: Rgba,
+    /// Charging stretches of the history graph: WinUI SystemFillColorSuccess.
+    pub success: Rgba,
 }
 
 /// `accent` must already be the theme-appropriate shade (see `read_theme` in main.rs).
@@ -612,6 +614,7 @@ pub fn theme(dark: bool, accent: u32) -> Theme {
             focus_inner: rgb(0x000000, 0.7),
             caution: rgb(0xFCE100, 1.0),
             critical: rgb(0xFF99A4, 1.0),
+            success: rgb(0x6CCB5F, 1.0),
         }
     } else {
         Theme {
@@ -633,6 +636,7 @@ pub fn theme(dark: bool, accent: u32) -> Theme {
             focus_inner: rgb(0xFFFFFF, 1.0),
             caution: rgb(0x9D5D00, 1.0),
             critical: rgb(0xC42B1C, 1.0),
+            success: rgb(0x0F7B0F, 1.0),
         }
     }
 }
@@ -1125,6 +1129,16 @@ fn scroll_list(
 }
 
 /// Subtle hover/press fill for buttons (WinUI SubtleFillColor).
+/// A pin: outline, or filled when pinned. Segoe Fluent's filled pin (E842) is only the
+/// head, a blob at 14 px; WinUI layers the fill (E841) under the outline (E718), which
+/// keeps the needle.
+fn pin_glyph(c: &mut Canvas, size: f32, cx: f32, cy: f32, filled: bool, col: Rgba) {
+    if filled {
+        c.glyph('\u{E841}', size, cx, cy, col);
+    }
+    c.glyph('\u{E718}', size, cx, cy, col);
+}
+
 fn subtle(c: &mut Canvas, t: &Theme, r: [f32; 4], radius: f32, (hover, press): (bool, bool)) {
     if press {
         c.rect(r[0], r[1], r[2], r[3], radius, t.press);
@@ -1234,7 +1248,7 @@ fn render_main(c: &mut Canvas, s: f32, t: &Theme, m: &FlyoutModel, tg: &mut Targ
             let st = tg.push(pin, 4.0 * s, Action::Pin(i));
             subtle(c, t, pin, 4.0 * s, st);
             if pinned {
-                c.glyph('\u{E842}', 14.0 * s, px, py, t.accent);
+                pin_glyph(c, 14.0 * s, px, py, true, t.accent);
             } else if hovered || st.0 || st.1 || card_focus || pin_focus {
                 c.glyph('\u{E718}', 14.0 * s, px, py, if st.0 || st.1 { t.text } else { t.text2 });
             }
@@ -1726,8 +1740,7 @@ fn render_details(c: &mut Canvas, s: f32, t: &Theme, m: &FlyoutModel, i: usize, 
     let st = tg.push(pin, 4.0 * s, Action::Pin(i));
     subtle(c, t, pin, 4.0 * s, st);
     let pinned = m.pinned.iter().any(|p| *p == r.name);
-    let (glyph, col) = if pinned { ('\u{E842}', t.accent) } else { ('\u{E718}', t.text) };
-    c.glyph(glyph, 16.0 * s, pin[0] + 18.0 * s, pin[1] + 18.0 * s, col);
+    pin_glyph(c, 16.0 * s, pin[0] + 18.0 * s, pin[1] + 18.0 * s, pinned, if pinned { t.accent } else { t.text });
     let gear = [w - 44.0 * s, 8.0 * s, 36.0 * s, 36.0 * s];
     let st = tg.push(gear, 4.0 * s, Action::DeviceSettings(i));
     subtle(c, t, gear, 4.0 * s, st);
@@ -1894,22 +1907,18 @@ fn render_details(c: &mut Canvas, s: f32, t: &Theme, m: &FlyoutModel, i: usize, 
         c.poly(&[pa, pb, (pb.0, gy1), (pa.0, gy1)], grey_fill, false);
         polyline(c, &[pa, pb], 1.5 * s, t.text3);
     }
-    let fill = [t.accent[0], t.accent[1], t.accent[2], 0.22];
-    // A week can hold thousands of samples: at most one point per physical pixel column.
+    // Discharging in the accent colour, charging in green (from a point that says
+    // charging to the next).
+    let shade = |col: Rgba| [col[0], col[1], col[2], 0.22];
     for run in &runs {
-        let mut line: Vec<(f32, f32)> = Vec::with_capacity(run.len().min((gx1 - gx0) as usize + 2));
-        for p in run {
-            let q = pos(p);
-            match line.last() {
-                Some(l) if q.0 - l.0 < 1.0 && line.len() > 1 => *line.last_mut().unwrap() = q,
-                _ => line.push(q),
-            }
+        for (charging, line) in chart_stretches(run, &pos) {
+            let col = if charging { t.success } else { t.accent };
+            let mut area = line.clone();
+            area.push((line.last().unwrap().0, gy1));
+            area.push((line[0].0, gy1));
+            c.poly(&area, shade(col), false);
+            polyline(c, &line, 2.0 * s, col);
         }
-        let mut area = line.clone();
-        area.push((line.last().unwrap().0, gy1));
-        area.push((line[0].0, gy1));
-        c.poly(&area, fill, false);
-        polyline(c, &line, 2.0 * s, t.accent);
         // Charging stretches: bolt markers above the line where charging starts (not
         // where the window cuts into a stretch), at most one per 12 px.
         let mut last_bolt = f32::MIN;
@@ -1952,7 +1961,13 @@ fn render_details(c: &mut Canvas, s: f32, t: &Theme, m: &FlyoutModel, i: usize, 
             let dot_y = value.map(|(level, _)| level).or(off).map(|level| gy1 - (gy1 - gy0) * level / 100.0);
             if let Some(dy) = dot_y {
                 c.rect(mx - 5.0 * s, dy - 5.0 * s, 10.0 * s, 10.0 * s, 5.0 * s, bg);
-                c.rect(mx - 3.5 * s, dy - 3.5 * s, 7.0 * s, 7.0 * s, 3.5 * s, if off.is_some() { t.text3 } else { t.accent });
+                c.rect(mx - 3.5 * s, dy - 3.5 * s, 7.0 * s, 7.0 * s, 3.5 * s, if off.is_some() {
+                    t.text3
+                } else if value.is_some_and(|(_, ch)| ch) {
+                    t.success
+                } else {
+                    t.accent
+                });
             }
             let pct = value.map(|(level, _)| format!("{}%", level.round() as u8));
             let charging = value.is_some_and(|(_, ch)| ch);
@@ -1990,6 +2005,32 @@ fn render_details(c: &mut Canvas, s: f32, t: &Theme, m: &FlyoutModel, i: usize, 
         }
     }
     (0.0, [0.0, 0.0])
+}
+
+/// A run's line split where charging starts and stops, as (charging, points) stretches
+/// that share their end points, thinned to at most one point per pixel column (a week
+/// can hold thousands of samples) without losing a change. The segment after a point is
+/// charging if that point says so.
+pub fn chart_stretches(run: &[ChartPoint], pos: impl Fn(&ChartPoint) -> (f32, f32)) -> Vec<(bool, Vec<(f32, f32)>)> {
+    let mut out: Vec<(bool, Vec<(f32, f32)>)> = Vec::new();
+    for (k, p) in run.iter().enumerate() {
+        let q = pos(p);
+        // The segment ending here has the previous point's state.
+        let state = run[k.saturating_sub(1)].charging;
+        match out.last_mut() {
+            Some((st, line)) if *st == state => match line.last() {
+                // The new point replaces one less than a pixel before it (never the stretch's first).
+                Some(l) if q.0 - l.0 < 1.0 && line.len() > 1 => *line.last_mut().unwrap() = q,
+                _ => line.push(q),
+            },
+            _ => {
+                let start = out.last().and_then(|(_, l)| l.last().copied());
+                out.push((state, start.into_iter().chain([q]).collect()));
+            }
+        }
+    }
+    out.retain(|(_, l)| l.len() > 1);
+    out
 }
 
 /// The height of the grey line at `tm` in a disconnected stretch (`chart_gaps`).
@@ -2069,6 +2110,27 @@ mod chart_tests {
         assert_eq!(gap_value(&g, 1500), Some(79.0 - 19.0 * 900.0 / far as f32));
         assert_eq!(gap_value(&g, now - 1), Some(59.0));
         assert_eq!(gap_value(&g, 300), None, "connected then");
+    }
+
+    #[test]
+    fn charging_stretches_are_split_out() {
+        use super::chart_stretches;
+        let p = |t, charging| ChartPoint { t, level: 50.0, charging, cut: false };
+        let pos = |q: &ChartPoint| (q.t as f32, 0.0);
+        let xs = |st: Vec<(bool, Vec<(f32, f32)>)>| st.into_iter().map(|(c, l)| (c, l.iter().map(|q| q.0 as u64).collect::<Vec<_>>())).collect::<Vec<_>>();
+        // Discharging 0–20, charging from 20 (that point says so) to 40, then discharging.
+        let run = [p(0, false), p(10, false), p(20, true), p(30, true), p(40, false), p(50, false)];
+        assert_eq!(xs(chart_stretches(&run, pos)), vec![(false, vec![0, 10, 20]), (true, vec![20, 30, 40]), (false, vec![40, 50])]);
+        // All one state: one stretch.
+        let run = [p(0, true), p(10, true)];
+        assert_eq!(xs(chart_stretches(&run, pos)), vec![(true, vec![0, 10])]);
+        // Thinned to a point per pixel, but every change is kept.
+        let dense: Vec<_> = (0..100).map(|k| ChartPoint { t: k, level: 50.0, charging: (40..60).contains(&k), cut: false }).collect();
+        let pos10 = |q: &ChartPoint| (q.t as f32 / 10.0, 0.0);
+        let st = chart_stretches(&dense, pos10);
+        assert_eq!(st.iter().map(|s| s.0).collect::<Vec<_>>(), vec![false, true, false]);
+        assert!(st.iter().all(|(_, l)| l.len() <= 12), "thinned: {st:?}");
+        assert_eq!((st[1].1[0].0, st[1].1.last().unwrap().0), (4.0, 6.0), "charging from 40 to 60");
     }
 
     #[test]
