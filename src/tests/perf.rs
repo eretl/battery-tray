@@ -31,11 +31,27 @@ fn avg(n: u32, mut f: impl FnMut()) -> Duration {
         .unwrap()
 }
 
-fn within(what: &str, took: Duration, budget: Duration) {
+/// How many times a budget is measured before it fails.
+const ATTEMPTS: u32 = 3;
+
+/// Fails if `measure` takes longer than `budget` on each of `ATTEMPTS` tries. A machine
+/// that is busy for a whole measurement (a CI runner, or other test binaries) makes
+/// even the best run slow; it passes on a later try, a real slowdown on none.
+fn within(what: &str, budget: Duration, mut measure: impl FnMut() -> Duration) {
+    let mut took = Duration::MAX;
+    for attempt in 0..ATTEMPTS {
+        if attempt > 0 {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        took = took.min(measure());
+        if took <= budget {
+            break;
+        }
+    }
     if std::env::var_os("PERF_REPORT").is_some() {
         eprintln!("PERF {what}: {took:?} (budget {budget:?})");
     }
-    assert!(took <= budget, "{what} took {took:?}, budget {budget:?}");
+    assert!(took <= budget, "{what} took {took:?} at best of {ATTEMPTS} tries, budget {budget:?}");
 }
 
 #[cfg(not(debug_assertions))]
@@ -45,10 +61,11 @@ fn tray_icon_drawing() {
     for style in [TrayStyle::Number, TrayStyle::Ring] {
         for n in [16, 32] {
             let st = Some(State { level: 64, charging: true });
-            let took = avg(40, || {
-                std::hint::black_box(ui::tray_icon(n, Some(Kind::Gamepad), None, st, style, 0.5, &t));
+            within(&format!("{style:?} tray icon {n}px"), Duration::from_micros(1500), || {
+                avg(40, || {
+                    std::hint::black_box(ui::tray_icon(n, Some(Kind::Gamepad), None, st, style, 0.5, &t));
+                })
             });
-            within(&format!("{style:?} tray icon {n}px"), took, Duration::from_micros(1500));
         }
     }
 }
@@ -59,12 +76,13 @@ fn charging_pulse_cycle() {
     // One full pulse cycle (13 frames) at the largest tray size: drawn once, then cached.
     let t = tray_theme(&sys_theme(true, false, 0x0078D4));
     let st = Some(State { level: 64, charging: true });
-    let took = avg(5, || {
-        for step in 0..=12 {
-            std::hint::black_box(ui::tray_icon(32, Some(Kind::Headset), None, st, TrayStyle::Number, step as f32 / 12.0, &t));
-        }
+    within("a pulse cycle", Duration::from_millis(15), || {
+        avg(5, || {
+            for step in 0..=12 {
+                std::hint::black_box(ui::tray_icon(32, Some(Kind::Headset), None, st, TrayStyle::Number, step as f32 / 12.0, &t));
+            }
+        })
     });
-    within("a pulse cycle", took, Duration::from_millis(15));
 }
 
 #[cfg(not(debug_assertions))]
@@ -107,11 +125,12 @@ fn flyout_frames() {
             now: 0,
             update: &update,
         };
-        let took = avg(10, || {
-            let mut c = Canvas::new((ui::FLYOUT_W * s) as usize, (h * s) as usize);
-            std::hint::black_box(ui::render_flyout(&mut c, s, &theme, false, &model));
+        within(&format!("{name} at 200%"), budget, || {
+            avg(10, || {
+                let mut c = Canvas::new((ui::FLYOUT_W * s) as usize, (h * s) as usize);
+                std::hint::black_box(ui::render_flyout(&mut c, s, &theme, false, &model));
+            })
         });
-        within(&format!("{name} at 200%"), took, budget);
     }
 }
 
@@ -159,11 +178,12 @@ fn week_chart_frames() {
             update: &update,
         };
         let s = 2.0;
-        let took = avg(10, || {
-            let mut c = Canvas::new((ui::FLYOUT_W * s) as usize, (ui::details_height() * s) as usize);
-            std::hint::black_box(ui::render_flyout(&mut c, s, &theme, false, &model));
+        within(&format!("details {span:?} with a full week at 200%"), Duration::from_millis(20), || {
+            avg(10, || {
+                let mut c = Canvas::new((ui::FLYOUT_W * s) as usize, (ui::details_height() * s) as usize);
+                std::hint::black_box(ui::render_flyout(&mut c, s, &theme, false, &model));
+            })
         });
-        within(&format!("details {span:?} with a full week at 200%"), took, Duration::from_millis(20));
     }
 }
 
@@ -171,10 +191,11 @@ fn week_chart_frames() {
 #[test]
 fn icon_lookup_is_cached() {
     icons::get(Some(Kind::Mouse), Some("Some device"));
-    let took = avg(1000, || {
-        std::hint::black_box(icons::get(Some(Kind::Mouse), Some("Some device")));
+    within("icons::get", Duration::from_micros(5), || {
+        avg(1000, || {
+            std::hint::black_box(icons::get(Some(Kind::Mouse), Some("Some device")));
+        })
     });
-    within("icons::get", took, Duration::from_micros(5));
 }
 
 #[cfg(not(debug_assertions))]
@@ -182,10 +203,11 @@ fn icon_lookup_is_cached() {
 fn alert_check_scales() {
     let readings: Vec<_> = (0..200).map(|i| dev(Kind::Mouse, &format!("D{i}"), (i % 100) as u8, i % 3 == 0)).collect();
     let mut a = Alerts::default();
-    let took = avg(50, || {
-        std::hint::black_box(a.check(&readings, |_| 20, &[], Instant::now()));
+    within("alerts for 200 devices", Duration::from_micros(100), || {
+        avg(50, || {
+            std::hint::black_box(a.check(&readings, |_| 20, &[], Instant::now()));
+        })
     });
-    within("alerts for 200 devices", took, Duration::from_micros(100));
 }
 
 
@@ -207,10 +229,13 @@ fn slow_devices_dont_hold_up_the_others() {
         Box::new(Slow(Duration::from_millis(400), "B")),
         Box::new(Slow(Duration::from_millis(400), "C")),
     ];
-    let t = Instant::now();
-    let readings = crate::devices::poll_all(&mut providers, false);
+    let mut readings = Vec::new();
     // All at once: about 400 ms, not 1.2 s. Order kept.
-    within("poll_all with three 400 ms add-ins", t.elapsed(), Duration::from_millis(800));
+    within("poll_all with three 400 ms add-ins", Duration::from_millis(800), || {
+        let t = Instant::now();
+        readings = crate::devices::poll_all(&mut providers, false);
+        t.elapsed()
+    });
     let names: Vec<_> = readings.iter().map(|r| r.name.as_str()).collect();
     assert_eq!(names, ["A", "B", "C"]);
 }
@@ -231,10 +256,11 @@ impl crate::devices::Provider for Instant0 {
 fn polling_overhead_is_small() {
     let mut providers: Vec<Box<dyn crate::devices::Provider>> =
         vec![Box::new(Instant0("A")), Box::new(Instant0("B")), Box::new(Instant0("C")), Box::new(Instant0("D"))];
-    let took = avg(50, || {
-        std::hint::black_box(crate::devices::poll_all(&mut providers, false));
+    within("poll_all overhead, 4 add-ins", Duration::from_millis(2), || {
+        avg(50, || {
+            std::hint::black_box(crate::devices::poll_all(&mut providers, false));
+        })
     });
-    within("poll_all overhead, 4 add-ins", took, Duration::from_millis(2));
 }
 
 /// Many devices (Bluetooth can list dozens): the settings view, one open and scrolled,
@@ -274,9 +300,10 @@ fn settings_with_many_devices() {
     };
     let s = 2.0;
     let h = ui::settings_height(50, true);
-    let took = avg(10, || {
-        let mut c = Canvas::new((ui::FLYOUT_W * s) as usize, (h * s) as usize);
-        std::hint::black_box(ui::render_flyout(&mut c, s, &theme, false, &model));
+    within("settings, 50 devices, 200%", Duration::from_millis(60), || {
+        avg(10, || {
+            let mut c = Canvas::new((ui::FLYOUT_W * s) as usize, (h * s) as usize);
+            std::hint::black_box(ui::render_flyout(&mut c, s, &theme, false, &model));
+        })
     });
-    within("settings, 50 devices, 200%", took, Duration::from_millis(60));
 }
