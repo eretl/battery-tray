@@ -16,6 +16,7 @@ macro_rules! debug_log {
 }
 
 mod a11y;
+mod calendar;
 #[cfg(feature = "dev")]
 mod dev;
 mod devices;
@@ -162,6 +163,11 @@ struct App {
     view: ui::View,
     /// Where Back goes from Settings: the details it was opened from, else the main view.
     back_to: ui::View,
+    /// What the details view's history chart shows (24 h when details open).
+    span: ui::Span,
+    /// After the next paint, put keyboard focus on the target with this action (the
+    /// targets change when the chart's span does).
+    refocus: Option<ui::Action>,
     /// Clickable elements from the last paint; hover/pressed/focus index into it.
     targets: Vec<ui::Target>,
     hover: Option<usize>,
@@ -1044,6 +1050,8 @@ fn paint_flyout(hwnd: HWND) {
                 ui::View::Details(i) => a.readings.get(i).map_or(&[][..], |r| a.history.samples(&r.name)),
                 _ => &[],
             };
+            let now = history::now();
+            let days = if matches!(a.view, ui::View::Details(_)) { calendar::week(now) } else { Vec::new() };
             let model = ui::FlyoutModel {
                 view: a.view,
                 readings: &a.readings,
@@ -1064,11 +1072,19 @@ fn paint_flyout(hwnd: HWND) {
                 scroll: a.scroll,
                 estimates: &estimates,
                 history: samples,
-                now: history::now(),
+                span: a.span,
+                days: &days,
+                now,
                 update: &a.update,
             };
             let out = ui::render_flyout(&mut c, s, &t, a.acrylic, &model);
             a.targets = out.targets;
+            if let Some(want) = a.refocus.take() {
+                // The same control if it is still there (‹ › stepping through days), else
+                // the 7 days switch.
+                let at = |w: ui::Action| a.targets.iter().position(|t| t.action == w);
+                a.focus = at(want).or_else(|| at(ui::Action::Span(ui::Span::Week))).or(a.focus);
+            }
             a.max_scroll = out.max_scroll;
             a.scroll = a.scroll.clamp(0.0, a.max_scroll);
             a.list_band = out.list_band;
@@ -1139,7 +1155,10 @@ fn perform(hwnd: HWND, action: ui::Action) {
                 let from = a.view;
                 a.view = match action {
                     OpenSettings | DeviceSettings(_) => ui::View::Settings,
-                    Details(i) => ui::View::Details(i),
+                    Details(i) => {
+                        a.span = ui::Span::Hours24;
+                        ui::View::Details(i)
+                    }
                     _ if from == ui::View::Settings => std::mem::replace(&mut a.back_to, ui::View::Main),
                     _ => ui::View::Main,
                 };
@@ -1169,6 +1188,16 @@ fn perform(hwnd: HWND, action: ui::Action) {
                 });
             });
             relayout = true;
+        }
+        Span(span) => {
+            with_app(|a| {
+                a.span = span;
+                a.hover = None;
+                a.pressed = None;
+                if a.focus_visible {
+                    a.refocus = Some(action);
+                }
+            });
         }
         Alerts(i) => choose_alert_level(hwnd, i),
         Remove(i) => confirm_remove(hwnd, i),
@@ -1310,6 +1339,8 @@ fn build_flyout_a11y_model(_hwnd: HWND) -> Option<a11y::Model> {
             Some(e) => format!("{}, {}", describe(r), e),
             None => describe(r),
         };
+        let days = if matches!(a.view, ui::View::Details(_)) { calendar::week(history::now()) } else { Vec::new() };
+        let day_name = |n: u8| days.get(n as usize).map_or(String::new(), |d| d.long.clone());
         let mut items: Vec<Item> = a
             .targets
             .iter()
@@ -1343,6 +1374,28 @@ fn build_flyout_a11y_model(_hwnd: HWND) -> Option<a11y::Model> {
                     OpenSettings => it.name = tr.settings.to_string(),
                     DeviceSettings(i) => it.name = format!("{}: {}", name_of(i), tr.settings),
                     Back => it.name = tr.back.to_string(),
+                    Span(sp) => {
+                        // The switch as two toggle buttons, the chosen one pressed; days
+                        // (in the week chart, or ‹ › from a day) by their names.
+                        let shown = a.span;
+                        match sp {
+                            ui::Span::Hours24 | ui::Span::Week => {
+                                it.name = format!("{}: {}", tr.history, if sp == ui::Span::Week { tr.range_week } else { tr.range_24h });
+                                it.role = ROLE_CHECKBUTTON;
+                                if sp == shown || (sp == ui::Span::Week && matches!(shown, ui::Span::Day(_))) {
+                                    it.state |= STATE_PRESSED;
+                                }
+                            }
+                            ui::Span::Day(n) => {
+                                it.name = match shown {
+                                    ui::Span::Day(cur) if n > cur => format!("{}: {}", tr.previous_day, day_name(n)),
+                                    ui::Span::Day(_) => format!("{}: {}", tr.next_day, day_name(n)),
+                                    _ => day_name(n),
+                                };
+                                it.description = Some(tr.history.to_string());
+                            }
+                        }
+                    }
                     Update => {
                         it.name = match &a.update {
                             updater::Status::Available(r) => format!("{} {}", tr.update, r.version),
@@ -1448,15 +1501,20 @@ fn build_flyout_a11y_model(_hwnd: HWND) -> Option<a11y::Model> {
             ui::View::Details(i) => {
                 if let Some(r) = a.readings.get(i) {
                     items.push(text(full(r)));
-                    let since = history::now().saturating_sub(24 * 3600);
-                    let day: Vec<_> = a.history.samples(&r.name).iter().filter(|s| s.t >= since).collect();
+                    let now = history::now();
+                    let (since, until, what) = match a.span {
+                        ui::Span::Day(n) if (n as usize) < days.len() => (days[n as usize].start, days[n as usize].end, day_name(n)),
+                        ui::Span::Week | ui::Span::Day(_) if !days.is_empty() => (days[days.len() - 1].start, now, tr.range_week.to_string()),
+                        _ => (now.saturating_sub(24 * 3600), now, tr.range_24h.to_string()),
+                    };
+                    let day: Vec<_> = a.history.samples(&r.name).iter().filter(|s| (since..until).contains(&s.t)).collect();
                     let graph = match (day.first(), day.last()) {
                         (Some(f), Some(l)) if day.len() > 1 => {
                             let lo = day.iter().map(|s| s.level).min().unwrap_or(0);
                             let hi = day.iter().map(|s| s.level).max().unwrap_or(0);
-                            format!("{}: {}% → {}% ({lo}–{hi}%)", tr.history, f.level, l.level)
+                            format!("{}, {what}: {}% → {}% ({lo}–{hi}%)", tr.history, f.level, l.level)
                         }
-                        _ => format!("{}: {}", tr.history, tr.no_history),
+                        _ => format!("{}, {what}: {}", tr.history, tr.no_history),
                     };
                     items.push(Item { name: graph, role: ROLE_GRAPHIC, state: STATE_READONLY, ..Default::default() });
                 }
@@ -1535,6 +1593,10 @@ fn flyout_key(hwnd: HWND, vk: u16) -> bool {
         let cur = a.focus;
         let next = |d: isize| Some(cur.map_or(if d > 0 { 0 } else { count - 1 }, |c| (c as isize + d).rem_euclid(count as isize) as usize));
         let settings = a.view != ui::View::Main;
+        // From one day's chart, Esc and Backspace go back to the week first.
+        if matches!(a.span, ui::Span::Day(_)) && matches!(a.view, ui::View::Details(_)) && (vk == VK_ESCAPE || vk == VK_BACK) {
+            return Do::Run(ui::Action::Span(ui::Span::Week));
+        }
         match vk {
             VK_ESCAPE | VK_BACK if settings => return Do::Run(ui::Action::Back),
             VK_LEFT if alt && settings => return Do::Run(ui::Action::Back),
@@ -2128,6 +2190,8 @@ fn main() {
             scroll: 0.0,
             max_scroll: 0.0,
             list_band: [0.0; 2],
+            span: ui::Span::Hours24,
+            refocus: None,
             closed_at: Instant::now() - Duration::from_secs(10),
             anim: None,
         })

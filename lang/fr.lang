@@ -38,7 +38,7 @@ off = Désactivé
 on = Activé
 
 # Battery history ("{}" is a duration or a number of hours)
-history = Dernières 24 heures
+history = Historique
 no_history = Le graphique se remplit à mesure que la batterie est utilisée.
 time_left = Environ {} restantes
 time_full = Pleine dans {}
@@ -46,6 +46,13 @@ unit_d = j
 unit_h = h
 unit_min = min
 hours_ago = il y a {} h
+# History chart: time span switch, day navigation. day_label: {weekday} and {date} come from Windows.
+range_24h = 24 h
+range_week = 7 jours
+today = Aujourd’hui
+previous_day = Jour précédent
+next_day = Jour suivant
+day_label = {weekday} {date}
 now = Maintenant
 
 # Screen readers

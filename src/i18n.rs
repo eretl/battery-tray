@@ -49,7 +49,8 @@ strings! {
     battery, reading, charging, low, on_battery, not_connected, refreshing, updated, pin_hint,
     tip_reading, no_devices, refresh, quit, settings, tray_icon, style_number, style_ring, start_with_windows, devices, device_options, notifications, device_group, low_battery, when_full, pin_to_tray, keep_offline, remove_device, remove_confirm, show,
     alert_low, alert_critical, off, on, history, no_history, time_left, time_full, unit_d, unit_h,
-    unit_min, hours_ago, now, details, back, pinned,
+    unit_min, hours_ago, now, details, back, pinned, range_24h, range_week, today, previous_day,
+    next_day, day_label,
     version, check_updates, checking, up_to_date, update_available, update, downloading,
     check_failed, update_failed, remind_later, alert_full,
 }
@@ -133,15 +134,28 @@ pub fn tr() -> &'static Strings {
     TEST_LANG.with(|l| l.get()).expect("set above")
 }
 
+/// The app's language as a locale name ("cs-CZ"), for dates in the same language.
+#[cfg(not(test))]
+pub fn locale() -> &'static str {
+    static TAG: OnceLock<String> = OnceLock::new();
+    TAG.get_or_init(|| std::env::var("BATTERY_TRAY_LANG").ok().filter(|t| !t.is_empty()).unwrap_or_else(windows_language))
+}
+
+/// Tests: dates in English, whatever the machine's settings.
+#[cfg(test)]
+pub fn locale() -> &'static str {
+    "en-US"
+}
+
 /// Strings for the current language.
 #[cfg(not(test))]
 pub fn tr() -> &'static Strings {
     static S: OnceLock<Strings> = OnceLock::new();
     S.get_or_init(|| {
-        let tag = std::env::var("BATTERY_TRAY_LANG").ok().filter(|t| !t.is_empty()).unwrap_or_else(windows_language);
+        let tag = locale();
         let primary = tag.split(['-', '_']).next().unwrap_or("en").to_string();
         let load = |code: &str| external(code).or_else(|| builtin(code));
-        let text = load(&tag).or_else(|| load(&primary)).unwrap_or(BUILTIN[0].1);
+        let text = load(tag).or_else(|| load(&primary)).unwrap_or(BUILTIN[0].1);
         let en = parse(external("en").unwrap_or(BUILTIN[0].1));
         Strings::from(&parse(text), &en)
     })

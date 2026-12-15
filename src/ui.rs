@@ -934,7 +934,37 @@ pub enum Action {
     Details(usize),
     /// Check for updates, or install the update found.
     Update,
+    /// Details: show this time span in the history chart.
+    Span(Span),
 }
+
+/// What the details view's history chart shows.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Span {
+    /// The last 24 hours, up to now.
+    #[default]
+    Hours24,
+    /// The last 7 calendar days, today included.
+    Week,
+    /// One calendar day, 0:00 to 24:00: 0 = today, 1 = yesterday, … (`FlyoutModel::days`).
+    Day(u8),
+}
+
+/// A local calendar day for the history chart.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Day {
+    /// Unix seconds of its local midnight, and of the next (23 or 25 h later on a daylight
+    /// saving change).
+    pub start: u64,
+    pub end: u64,
+    /// Weekday, short ("Mon"), under its column in the week chart.
+    pub short: String,
+    /// Weekday and date ("Mon, December 14"), or "Today", above the day chart.
+    pub long: String,
+}
+
+/// Days shown in the week chart.
+pub const WEEK_DAYS: usize = 7;
 
 /// A clickable/focusable element, in physical px.
 #[derive(Clone, Copy, Debug)]
@@ -987,6 +1017,11 @@ pub struct FlyoutModel<'a> {
     pub estimates: &'a [Option<String>],
     /// History of the device in the details view.
     pub history: &'a [crate::history::Sample],
+    /// What the history chart shows.
+    pub span: Span,
+    /// Local days, today first, at least `WEEK_DAYS` (fewer only when the clock can't
+    /// say; the week and day charts then show what there is).
+    pub days: &'a [Day],
     /// Current time, Unix seconds.
     pub now: u64,
     pub update: &'a crate::updater::Status,
@@ -1547,6 +1582,66 @@ pub fn render_menu(
     rows
 }
 
+/// A point of the history chart: a sample, or where the window cuts a line between two.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ChartPoint {
+    pub t: u64,
+    pub level: f32,
+    pub charging: bool,
+    /// Made by cutting at the window's edge, not a real sample.
+    pub cut: bool,
+}
+
+/// The lines the chart draws for the time window `t0..=t1`: runs of samples without gaps
+/// (`GAP`), a connected device's last run carried on to `now` (its current state), each
+/// cut exactly at the window's edges (the level there interpolated). Runs of one point
+/// are left out: they draw nothing.
+pub fn chart_runs(history: &[crate::history::Sample], now: Option<crate::history::Sample>, t0: u64, t1: u64) -> Vec<Vec<ChartPoint>> {
+    use crate::history::{GAP, Sample};
+    let mut runs: Vec<Vec<Sample>> = Vec::new();
+    // Only samples that can reach the window: one before it and one after it at most.
+    let from = history.partition_point(|p| p.t < t0).saturating_sub(1);
+    let to = (history.partition_point(|p| p.t <= t1) + 1).min(history.len());
+    for (k, p) in history[from..to].iter().enumerate() {
+        if k == 0 || p.t.saturating_sub(history[from + k - 1].t) > GAP {
+            runs.push(Vec::new());
+        }
+        runs.last_mut().unwrap().push(*p);
+    }
+    if let (Some(now), true) = (now, to == history.len()) {
+        if let Some(run) = runs.last_mut().filter(|run| run.last().is_some_and(|l| now.t >= l.t && now.t - l.t <= GAP)) {
+            run.push(now);
+        }
+    }
+    let at = |a: &Sample, b: &Sample, tm: u64| {
+        let k = if b.t > a.t { (tm - a.t) as f32 / (b.t - a.t) as f32 } else { 0.0 };
+        ChartPoint { t: tm, level: a.level as f32 + (b.level as f32 - a.level as f32) * k, charging: a.charging, cut: true }
+    };
+    runs.iter()
+        .filter_map(|run| {
+            let mut out = Vec::new();
+            for (k, p) in run.iter().enumerate() {
+                if k > 0 {
+                    let a = &run[k - 1];
+                    if a.t < t0 && p.t > t0 {
+                        out.push(at(a, p, t0));
+                    }
+                }
+                if (t0..=t1).contains(&p.t) {
+                    out.push(ChartPoint { t: p.t, level: p.level as f32, charging: p.charging, cut: false });
+                }
+                if k > 0 {
+                    let a = &run[k - 1];
+                    if a.t < t1 && p.t > t1 {
+                        out.push(at(a, p, t1));
+                    }
+                }
+            }
+            (out.len() > 1).then_some(out)
+        })
+        .collect()
+}
+
 /// Thick polyline as quads with round joints.
 fn polyline(c: &mut Canvas, pts: &[(f32, f32)], width: f32, col: Rgba) {
     let r = width / 2.0;
@@ -1613,10 +1708,65 @@ fn render_details(c: &mut Canvas, s: f32, t: &Theme, m: &FlyoutModel, i: usize, 
     }
     y += sh + 8.0 * s;
 
-    // History chart: last 24 h, 0–100 %, gridlines at 0/50/100, breaks at gaps.
+    // History chart, 0–100 %, gridlines at 0/50/100, breaks at gaps. Header: the title (or,
+    // for one day, that day between previous/next buttons) and the 24 h / 7 days switch.
     let chh = CHART_H * s;
     card(c, t, s, [x, y, cw, chh], false);
-    c.text(&fo.semibold, 14.0 * s, x + 16.0 * s, y + 28.0 * s, tr.history, t.text);
+    let days = &m.days[..m.days.len().min(WEEK_DAYS)];
+    let span = match m.span {
+        _ if days.is_empty() => Span::Hours24,
+        Span::Day(n) if n as usize >= days.len() => Span::Week,
+        sp => sp,
+    };
+    let seg_h = 28.0 * s;
+    let seg_y = y + 10.0 * s;
+    let seg_labels = [(Span::Hours24, tr.range_24h), (Span::Week, tr.range_week)];
+    let seg_w = seg_labels.iter().map(|(_, l)| measure(&fo.regular, 12.0 * s, l)).fold(0.0, f32::max) + 14.0 * s;
+    let seg_x = x + cw - 12.0 * s - 2.0 * seg_w;
+    if days.is_empty() {
+        c.text(&fo.semibold, 14.0 * s, x + 16.0 * s, y + 28.0 * s, tr.history, t.text);
+    } else {
+        // Segmented switch: the chosen segment in accent, a day counts as the week.
+        c.ring(seg_x, seg_y, 2.0 * seg_w, seg_h, 4.0 * s, s, t.card_stroke);
+        for (k, (sp, label)) in seg_labels.iter().enumerate() {
+            let r = [seg_x + k as f32 * seg_w, seg_y, seg_w, seg_h];
+            let on = *sp == span || (*sp == Span::Week && matches!(span, Span::Day(_)));
+            let st = tg.push(r, 4.0 * s, Action::Span(*sp));
+            if on {
+                c.rect(r[0] + 2.0 * s, r[1] + 2.0 * s, r[2] - 4.0 * s, r[3] - 4.0 * s, 3.0 * s, t.accent);
+            } else {
+                subtle(c, t, [r[0] + 2.0 * s, r[1] + 2.0 * s, r[2] - 4.0 * s, r[3] - 4.0 * s], 3.0 * s, st);
+            }
+            let lw = measure(&fo.regular, 12.0 * s, label);
+            c.text(&fo.regular, 12.0 * s, r[0] + (seg_w - lw) / 2.0, seg_y + seg_h / 2.0 + 4.0 * s, label, if on { t.on_accent } else { t.text });
+        }
+        if let Span::Day(n) = span {
+            // ‹ day › : older to the left. A button that would leave the kept days isn't there.
+            let n = n as usize;
+            let b = 24.0 * s;
+            let prev = [x + 8.0 * s, seg_y + 2.0 * s, b, b];
+            let next_x = seg_x - 6.0 * s - b;
+            if n + 1 < days.len() {
+                let st = tg.push(prev, 4.0 * s, Action::Span(Span::Day(n as u8 + 1)));
+                subtle(c, t, prev, 4.0 * s, st);
+                c.glyph('\u{E76B}', 12.0 * s, prev[0] + b / 2.0, prev[1] + b / 2.0, t.text);
+            }
+            if n > 0 {
+                let next = [next_x, seg_y + 2.0 * s, b, b];
+                let st = tg.push(next, 4.0 * s, Action::Span(Span::Day(n as u8 - 1)));
+                subtle(c, t, next, 4.0 * s, st);
+                c.glyph('\u{E76C}', 12.0 * s, next[0] + b / 2.0, next[1] + b / 2.0, t.text);
+            }
+            let lx = prev[0] + b + 2.0 * s;
+            let room = next_x - 2.0 * s - lx;
+            let label = ellipsize(&fo.semibold, 14.0 * s, &days[n].long, room);
+            let lw = measure(&fo.semibold, 14.0 * s, &label);
+            c.text(&fo.semibold, 14.0 * s, lx + (room - lw).max(0.0) / 2.0, y + 28.0 * s, &label, t.text);
+        } else {
+            let title = ellipsize(&fo.semibold, 14.0 * s, tr.history, seg_x - 8.0 * s - (x + 16.0 * s));
+            c.text(&fo.semibold, 14.0 * s, x + 16.0 * s, y + 28.0 * s, &title, t.text);
+        }
+    }
     let label_w = measure(&fo.regular, 12.0 * s, "100%");
     let gx0 = x + 16.0 * s + label_w + 8.0 * s;
     let gx1 = x + cw - 16.0 * s;
@@ -1627,60 +1777,152 @@ fn render_details(c: &mut Canvas, s: f32, t: &Theme, m: &FlyoutModel, i: usize, 
         c.rect(gx0, gy, gx1 - gx0, s.max(1.0), 0.0, t.divider);
         c.text_right(&fo.regular, 12.0 * s, gx0 - 8.0 * s, gy + 4.0 * s, label, t.text2);
     }
-    let span = 24 * 3600;
-    let t0 = m.now.saturating_sub(span);
-    for (k, hours) in [(0.0, 24), (0.5, 12)] {
-        let lx = gx0 + (gx1 - gx0) * k;
-        let label = tr.hours_ago.replace("{}", &hours.to_string());
-        let lw = measure(&fo.regular, 12.0 * s, &label);
-        let lx = if k == 0.0 { lx } else { lx - lw / 2.0 };
-        c.text(&fo.regular, 12.0 * s, lx, gy1 + 20.0 * s, &label, t.text2);
-    }
-    c.text_right(&fo.regular, 12.0 * s, gx1, gy1 + 20.0 * s, tr.now, t.text2);
-
-    let pos = |smp: &crate::history::Sample| {
-        let k = (smp.t.saturating_sub(t0)) as f32 / span as f32;
-        (gx0 + (gx1 - gx0) * k.clamp(0.0, 1.0), gy1 - (gy1 - gy0) * smp.level as f32 / 100.0)
+    let (t0, t1) = match span {
+        Span::Hours24 => (m.now.saturating_sub(24 * 3600), m.now),
+        Span::Week => (days[days.len() - 1].start, days[0].end),
+        Span::Day(n) => (days[n as usize].start, days[n as usize].end),
     };
-    // Split into runs without gaps; include the sample just before the window so the
-    // line starts at the left edge.
-    let first = m.history.iter().rposition(|smp| smp.t < t0).unwrap_or(0);
-    let pts = &m.history[first..];
-    let mut runs: Vec<Vec<crate::history::Sample>> = Vec::new();
-    for (k, smp) in pts.iter().enumerate() {
-        if k == 0 || smp.t - pts[k - 1].t > crate::history::GAP {
-            runs.push(Vec::new());
+    let xat = |tm: u64| gx0 + (gx1 - gx0) * ((tm.saturating_sub(t0)) as f32 / (t1 - t0).max(1) as f32).clamp(0.0, 1.0);
+    let ly = gy1 + 20.0 * s;
+    match span {
+        Span::Hours24 => {
+            for (k, hours) in [(0.0, 24), (0.5, 12)] {
+                let lx = gx0 + (gx1 - gx0) * k;
+                let label = tr.hours_ago.replace("{}", &hours.to_string());
+                let lw = measure(&fo.regular, 12.0 * s, &label);
+                let lx = if k == 0.0 { lx } else { lx - lw / 2.0 };
+                c.text(&fo.regular, 12.0 * s, lx, ly, &label, t.text2);
+            }
+            c.text_right(&fo.regular, 12.0 * s, gx1, ly, tr.now, t.text2);
         }
-        runs.last_mut().unwrap().push(*smp);
-    }
-    // A connected device's line runs on to "now".
-    if let (Some(run), Some(st)) = (runs.last_mut(), r.state) {
-        if run.last().is_some_and(|l| m.now - l.t <= crate::history::GAP) {
-            run.push(crate::history::Sample { t: m.now, level: st.level, charging: st.charging });
+        Span::Week => {
+            // A column per day, oldest first, each one a button to that day's chart.
+            for (n, d) in days.iter().enumerate().rev() {
+                let (cx0, cx1) = (xat(d.start), xat(d.end));
+                let col = [cx0, gy0 - 4.0 * s, cx1 - cx0, ly + 8.0 * s - (gy0 - 4.0 * s)];
+                let st = tg.push(col, 4.0 * s, Action::Span(Span::Day(n as u8)));
+                subtle(c, t, col, 4.0 * s, st);
+                if n + 1 < days.len() {
+                    c.rect(cx0, gy0, s.max(1.0), gy1 - gy0, 0.0, t.divider);
+                }
+                let label = ellipsize(&fo.regular, 12.0 * s, &d.short, cx1 - cx0 - 2.0 * s);
+                let lw = measure(&fo.regular, 12.0 * s, &label);
+                c.text(&fo.regular, 12.0 * s, (cx0 + cx1 - lw) / 2.0, ly, &label, if n == 0 { t.text } else { t.text2 });
+            }
+        }
+        Span::Day(_) => {
+            // Every 6 hours; the day may be 23 or 25 h long, so place them by time.
+            for (k, label) in ["0:00", "6:00", "12:00", "18:00", "24:00"].iter().enumerate() {
+                let lx = if k == 4 { gx1 } else { xat(t0 + k as u64 * 6 * 3600) };
+                let lw = measure(&fo.regular, 12.0 * s, label);
+                let lx = match k {
+                    0 => lx,
+                    4 => lx - lw,
+                    _ => lx - lw / 2.0,
+                };
+                c.text(&fo.regular, 12.0 * s, lx, ly, label, t.text2);
+                if (1..4).contains(&k) {
+                    c.rect(xat(t0 + k as u64 * 6 * 3600), gy0, s.max(1.0), gy1 - gy0, 0.0, t.divider);
+                }
+            }
         }
     }
-    let drawn = runs.iter().any(|run| run.len() > 1 && run.last().unwrap().t >= t0);
-    if !drawn {
+
+    let now_state = r.state.map(|st| crate::history::Sample { t: m.now, level: st.level, charging: st.charging });
+    let runs = chart_runs(m.history, now_state, t0, t1);
+    let pos = |p: &ChartPoint| (xat(p.t), gy1 - (gy1 - gy0) * p.level / 100.0);
+    if runs.is_empty() {
         let msg = ellipsize(&fo.regular, 12.0 * s, tr.no_history, gx1 - gx0 - 16.0 * s);
         let mw = measure(&fo.regular, 12.0 * s, &msg);
         c.text(&fo.regular, 12.0 * s, (gx0 + gx1 - mw) / 2.0, (gy0 + gy1) / 2.0 + 4.0 * s, &msg, t.text2);
     }
     let fill = [t.accent[0], t.accent[1], t.accent[2], 0.22];
-    for run in runs.iter().filter(|run| run.len() > 1) {
-        // Step-free line through samples; area below it.
-        let line: Vec<(f32, f32)> = run.iter().map(pos).collect();
+    // A week can hold thousands of samples: at most one point per physical pixel column.
+    for run in &runs {
+        let mut line: Vec<(f32, f32)> = Vec::with_capacity(run.len().min((gx1 - gx0) as usize + 2));
+        for p in run {
+            let q = pos(p);
+            match line.last() {
+                Some(l) if q.0 - l.0 < 1.0 && line.len() > 1 => *line.last_mut().unwrap() = q,
+                _ => line.push(q),
+            }
+        }
         let mut area = line.clone();
         area.push((line.last().unwrap().0, gy1));
         area.push((line[0].0, gy1));
         c.poly(&area, fill, false);
         polyline(c, &line, 2.0 * s, t.accent);
-        // Charging stretches: bolt markers above the line where charging starts.
-        for (k, smp) in run.iter().enumerate() {
-            if smp.charging && (k == 0 || !run[k - 1].charging) && smp.t >= t0 {
-                let (px, py) = pos(smp);
-                c.bolt(px - 3.5 * s, (py - 16.0 * s).max(gy0 - 8.0 * s), 7.0 * s, 11.0 * s, t.text, 0.0);
+        // Charging stretches: bolt markers above the line where charging starts (not
+        // where the window cuts into a stretch), at most one per 12 px.
+        let mut last_bolt = f32::MIN;
+        for (k, p) in run.iter().enumerate() {
+            if p.charging && !p.cut && (k == 0 || !run[k - 1].charging) {
+                let (px, py) = pos(p);
+                if px - last_bolt >= 12.0 * s {
+                    c.bolt(px - 3.5 * s, (py - 16.0 * s).max(gy0 - 8.0 * s), 7.0 * s, 11.0 * s, t.text, 0.0);
+                    last_bolt = px;
+                }
             }
         }
     }
     (0.0, [0.0, 0.0])
+}
+
+#[cfg(test)]
+mod chart_tests {
+    use super::{ChartPoint, chart_runs};
+    use crate::history::{GAP, Sample};
+
+    fn smp(t: u64, level: u8) -> Sample {
+        Sample { t, level, charging: false }
+    }
+
+    fn levels(run: &[ChartPoint]) -> Vec<(u64, f32)> {
+        run.iter().map(|p| (p.t, p.level)).collect()
+    }
+
+    #[test]
+    fn lines_are_cut_at_the_window_edges() {
+        let h = [smp(0, 100), smp(1000, 90), smp(2000, 80), smp(3000, 70)];
+        let runs = chart_runs(&h, None, 500, 2500);
+        assert_eq!(runs.len(), 1);
+        assert_eq!(levels(&runs[0]), vec![(500, 95.0), (1000, 90.0), (2000, 80.0), (2500, 75.0)]);
+        assert!(runs[0][0].cut && runs[0][3].cut && !runs[0][1].cut);
+    }
+
+    #[test]
+    fn a_line_crossing_the_whole_window_is_drawn() {
+        let h = [smp(0, 100), smp(1000, 0)];
+        assert_eq!(levels(&chart_runs(&h, None, 250, 750)[0]), vec![(250, 75.0), (750, 25.0)]);
+    }
+
+    #[test]
+    fn gaps_split_lines_and_lone_points_draw_nothing() {
+        let far = GAP + 1;
+        let h = [smp(0, 50), smp(100, 49), smp(100 + far, 40), smp(100 + 2 * far, 30), smp(100 + 2 * far + 100, 29)];
+        let runs = chart_runs(&h, None, 0, u64::MAX / 2);
+        assert_eq!(runs.len(), 2, "the lone sample between the gaps draws nothing");
+        assert_eq!(runs[0].len(), 2);
+        assert_eq!(runs[1].len(), 2);
+    }
+
+    #[test]
+    fn samples_outside_the_window_draw_nothing() {
+        let h = [smp(0, 50), smp(100, 49)];
+        assert!(chart_runs(&h, None, 10_000, 20_000).is_empty(), "a day with no history");
+        assert!(chart_runs(&[], None, 0, 100).is_empty());
+    }
+
+    #[test]
+    fn a_connected_device_runs_on_to_now_only_in_windows_with_now() {
+        let h = [smp(0, 50), smp(600, 49)];
+        let now = Sample { t: 900, level: 48, charging: true };
+        assert_eq!(chart_runs(&h, Some(now), 0, 1000)[0].last().unwrap().t, 900);
+        // A past day: cut at its end, not drawn on to now.
+        let past = chart_runs(&h, Some(Sample { t: 5000, ..now }), 0, 300);
+        assert_eq!(levels(&past[0]).last(), Some(&(300, 49.5)));
+        // Not after a gap.
+        let late = Sample { t: 600 + GAP + 1, ..now };
+        assert_eq!(chart_runs(&h, Some(late), 0, u64::MAX / 2)[0].len(), 2);
+    }
 }

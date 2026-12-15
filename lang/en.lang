@@ -38,7 +38,7 @@ off = Off
 on = On
 
 # Battery history ("{}" is a duration or a number of hours)
-history = Last 24 hours
+history = History
 no_history = The graph fills in as the battery is used.
 time_left = About {} left
 time_full = Full in {}
@@ -46,6 +46,13 @@ unit_d = d
 unit_h = h
 unit_min = min
 hours_ago = {} h ago
+# History chart: time span switch, day navigation. day_label: {weekday} and {date} come from Windows.
+range_24h = 24 h
+range_week = 7 days
+today = Today
+previous_day = Previous day
+next_day = Next day
+day_label = {weekday}, {date}
 now = Now
 
 # Screen readers

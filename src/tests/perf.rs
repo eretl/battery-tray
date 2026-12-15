@@ -102,6 +102,8 @@ fn flyout_frames() {
             scroll: 0.0,
             estimates: &estimates,
             history: &[],
+            span: ui::Span::Hours24,
+            days: &[],
             now: 0,
             update: &update,
         };
@@ -110,6 +112,57 @@ fn flyout_frames() {
             std::hint::black_box(ui::render_flyout(&mut c, s, &theme, false, &model));
         });
         within(&format!("{name} at 200%"), took, budget);
+    }
+}
+
+/// The week chart draws up to ~7 × 300 samples (one per 10 min and every level change):
+/// thinned to one point per pixel column, it stays as fast as the 24 h chart.
+#[cfg(not(debug_assertions))]
+#[test]
+fn week_chart_frames() {
+    let (_, theme) = flyout_theme(&sys_theme(true, false, 0x0078D4));
+    let readings = vec![dev(Kind::Mouse, "Mouse", 40, false)];
+    let now = 1_800_000_000u64;
+    let history: Vec<crate::history::Sample> = (0..2100u64)
+        .map(|k| crate::history::Sample { t: now - 7 * 86_400 + k * 288, level: (100 - (k % 100)) as u8, charging: k % 100 > 90 })
+        .collect();
+    let today = now - now % 86_400;
+    let days: Vec<ui::Day> = (0..7u64)
+        .map(|n| ui::Day { start: today - n * 86_400, end: today - n * 86_400 + 86_400, short: "Mon".into(), long: "Mon, December 14".into() })
+        .collect();
+    let update = crate::updater::Status::Idle;
+    for span in [ui::Span::Week, ui::Span::Day(1), ui::Span::Hours24] {
+        let model = FlyoutModel {
+            view: View::Details(0),
+            readings: &readings,
+            status: "",
+            pinned: &[],
+            hidden: &[],
+            alert_levels: &[],
+            default_alert: 20,
+            full_alerts: &[],
+            offline_icons: &[],
+            expanded: None,
+            startup: false,
+            tray_style: TrayStyle::Number,
+            tray_styles: &[],
+            hover: None,
+            pressed: None,
+            focus: None,
+            scroll: 0.0,
+            estimates: &[],
+            history: &history,
+            span,
+            days: &days,
+            now,
+            update: &update,
+        };
+        let s = 2.0;
+        let took = avg(10, || {
+            let mut c = Canvas::new((ui::FLYOUT_W * s) as usize, (ui::details_height() * s) as usize);
+            std::hint::black_box(ui::render_flyout(&mut c, s, &theme, false, &model));
+        });
+        within(&format!("details {span:?} with a full week at 200%"), took, Duration::from_millis(10));
     }
 }
 
@@ -213,6 +266,8 @@ fn settings_with_many_devices() {
         scroll: 2000.0,
         estimates: &estimates,
         history: &[],
+        span: ui::Span::Hours24,
+        days: &[],
         now: 0,
         update: &update,
     };

@@ -63,7 +63,7 @@ You can draw your own device icons as SVG files; see [icons/README.md](icons/REA
   are back. Settings can change this per device.
 - **Time left**: devices show an estimate such as "About 9 h left" or "Full in 40 min"
   once they've been in use for a while.
-- **Battery history**: the arrow (›) on a device opens a graph of its last 24 hours.
+- **Battery history**: the arrow (›) on a device opens a graph of its last 24 hours. Switch to **7 days** to see the week, and pick a day to see it from 0:00 to 24:00; ‹ › step through the days.
 - **Refresh** (↻) reads all devices again. Battery Tray also updates by itself every 15
   seconds and as soon as a device connects or disconnects.
 

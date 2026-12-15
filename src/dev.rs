@@ -63,12 +63,15 @@ pub fn run_tool(args: &[String]) -> bool {
         let status = format!("{}\n{}", i18n::tr().updated.replace("{}", &now_hhmm()), i18n::tr().pin_hint);
         let visible = readings.iter().filter(|r| !hidden.contains(&r.name)).count();
         let views = [
-            ("main", ui::View::Main, ui::main_height(visible), updater::Status::Idle, None),
-            ("settings", ui::View::Settings, ui::settings_height(readings.len(), false), updater::Status::UpToDate, None),
-            ("settings-open", ui::View::Settings, ui::settings_height(readings.len(), true), updater::Status::UpToDate, Some(0)),
-            ("details", ui::View::Details(0), ui::details_height(), updater::Status::Idle, None),
+            ("main", ui::View::Main, ui::main_height(visible), updater::Status::Idle, None, ui::Span::Hours24),
+            ("settings", ui::View::Settings, ui::settings_height(readings.len(), false), updater::Status::UpToDate, None, ui::Span::Hours24),
+            ("settings-open", ui::View::Settings, ui::settings_height(readings.len(), true), updater::Status::UpToDate, Some(0), ui::Span::Hours24),
+            ("details", ui::View::Details(0), ui::details_height(), updater::Status::Idle, None, ui::Span::Hours24),
+            ("details-week", ui::View::Details(0), ui::details_height(), updater::Status::Idle, None, ui::Span::Week),
+            ("details-day", ui::View::Details(0), ui::details_height(), updater::Status::Idle, None, ui::Span::Day(1)),
         ];
-        for (name, view, h, update, expanded) in views {
+        let days = calendar::week(history::now());
+        for (name, view, h, update, expanded, span) in views {
             let (w, h) = ((ui::FLYOUT_W * scale).round() as usize, (h * scale).round() as usize);
             let mut c = ui::Canvas::new(w, h);
             let samples = readings.first().map_or(&[][..], |r| hist.samples(&r.name));
@@ -92,6 +95,8 @@ pub fn run_tool(args: &[String]) -> bool {
                 scroll: 0.0,
                 estimates: &estimates,
                 history: if matches!(view, ui::View::Details(_)) { samples } else { &[] },
+                span,
+                days: &days,
                 now: history::now(),
                 update: &update,
             };

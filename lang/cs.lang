@@ -38,7 +38,7 @@ off = Vypnuto
 on = Zapnuto
 
 # Battery history ("{}" is a duration or a number of hours)
-history = Posledních 24 hodin
+history = Historie
 no_history = Graf se vyplní během používání baterie.
 time_left = Zbývá asi {}
 time_full = Nabito za {}
@@ -46,6 +46,13 @@ unit_d = d
 unit_h = h
 unit_min = min
 hours_ago = před {} h
+# History chart: time span switch, day navigation. day_label: {weekday} and {date} come from Windows.
+range_24h = 24 h
+range_week = 7 dní
+today = Dnes
+previous_day = Předchozí den
+next_day = Další den
+day_label = {weekday} {date}
 now = Teď
 
 # Screen readers
