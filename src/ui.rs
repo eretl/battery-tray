@@ -1208,7 +1208,9 @@ fn render_main(c: &mut Canvas, s: f32, t: &Theme, m: &FlyoutModel, tg: &mut Targ
             let i = visible[k];
             let r = &m.readings[i];
             let rh = ROW_H * s;
-            let (hovered, _) = tg.push([x, y, cw, rh], 8.0 * s, Action::Pin(i));
+            // The card opens the device's details; its pin button pins it.
+            let card_focus = m.focus == Some(tg.list.len());
+            let (hovered, _) = tg.push([x, y, cw, rh], 8.0 * s, Action::Details(i));
             card(c, t, s, [x, y, cw, rh], hovered);
 
             let online = r.state.is_some();
@@ -1224,10 +1226,17 @@ fn render_main(c: &mut Canvas, s: f32, t: &Theme, m: &FlyoutModel, tg: &mut Targ
                 Some(st) => measure(&fo.semibold, 14.0 * s, &format!("{}%", st.level)),
                 None => measure(&fo.regular, 14.0 * s, "—"),
             };
+            // Pin button left of the percentage: the pin shows when pinned, or while the
+            // card or the button is hovered or focused.
+            let (px, py) = (right - pct_w - 14.0 * s, y + 22.0 * s);
+            let pin = [px - 14.0 * s, py - 14.0 * s, 28.0 * s, 28.0 * s];
+            let pin_focus = m.focus == Some(tg.list.len());
+            let st = tg.push(pin, 4.0 * s, Action::Pin(i));
+            subtle(c, t, pin, 4.0 * s, st);
             if pinned {
-                c.glyph('\u{E842}', 14.0 * s, right - pct_w - 14.0 * s, y + 22.0 * s, t.accent);
-            } else if hovered {
-                c.glyph('\u{E718}', 14.0 * s, right - pct_w - 14.0 * s, y + 22.0 * s, t.text3);
+                c.glyph('\u{E842}', 14.0 * s, px, py, t.accent);
+            } else if hovered || st.0 || st.1 || card_focus || pin_focus {
+                c.glyph('\u{E718}', 14.0 * s, px, py, if st.0 || st.1 { t.text } else { t.text2 });
             }
 
             match r.state {
@@ -1265,11 +1274,8 @@ fn render_main(c: &mut Canvas, s: f32, t: &Theme, m: &FlyoutModel, tg: &mut Targ
                 }
             }
 
-            // Details button (like a Settings card's chevron).
-            let b = [x + cw - 44.0 * s, y + (rh - 36.0 * s) / 2.0, 36.0 * s, 36.0 * s];
-            let st = tg.push(b, 4.0 * s, Action::Details(i));
-            subtle(c, t, b, 4.0 * s, st);
-            c.glyph('\u{E76C}', 12.0 * s, b[0] + 18.0 * s, b[1] + 18.0 * s, t.text2);
+            // Chevron: the card leads to details (like a Settings card).
+            c.glyph('\u{E76C}', 12.0 * s, x + cw - 26.0 * s, y + rh / 2.0, t.text2);
         });
     }
 
@@ -1715,12 +1721,18 @@ fn render_details(c: &mut Canvas, s: f32, t: &Theme, m: &FlyoutModel, i: usize, 
     let st = tg.push(back, 4.0 * s, Action::Back);
     subtle(c, t, back, 4.0 * s, st);
     c.glyph('\u{E72B}', 16.0 * s, back[0] + 18.0 * s, back[1] + 18.0 * s, t.text);
-    // Settings for this device, top right.
+    // Pin to the taskbar, and settings for this device, top right.
+    let pin = [w - 84.0 * s, 8.0 * s, 36.0 * s, 36.0 * s];
+    let st = tg.push(pin, 4.0 * s, Action::Pin(i));
+    subtle(c, t, pin, 4.0 * s, st);
+    let pinned = m.pinned.iter().any(|p| *p == r.name);
+    let (glyph, col) = if pinned { ('\u{E842}', t.accent) } else { ('\u{E718}', t.text) };
+    c.glyph(glyph, 16.0 * s, pin[0] + 18.0 * s, pin[1] + 18.0 * s, col);
     let gear = [w - 44.0 * s, 8.0 * s, 36.0 * s, 36.0 * s];
     let st = tg.push(gear, 4.0 * s, Action::DeviceSettings(i));
     subtle(c, t, gear, 4.0 * s, st);
     c.glyph('\u{E713}', 16.0 * s, gear[0] + 18.0 * s, gear[1] + 18.0 * s, t.text);
-    let title = ellipsize(&fo.semibold, 14.0 * s, &r.name, w - 68.0 * s - 44.0 * s);
+    let title = ellipsize(&fo.semibold, 14.0 * s, &r.name, pin[0] - 8.0 * s - 52.0 * s);
     c.text(&fo.semibold, 14.0 * s, 52.0 * s, 32.0 * s, &title, t.text);
 
     let x = 12.0 * s;

@@ -57,13 +57,14 @@ You can draw your own device icons as SVG files; see [icons/README.md](icons/REA
 
 **Flyout.** Click the tray icon to see all your devices:
 
-- **Pin a device**: click it to give it its own tray icon. With nothing pinned, one icon
+- **Pin a device**: click the pin beside its percentage (it shows when you point at the
+  device) or the pin at the top of its battery view to give it its own tray icon. With nothing pinned, one icon
   shows the device with the lowest battery. When a pinned mouse, headset or keyboard
   disconnects, its icon stays, dimmed with a ✕; other devices' icons go away until they
   are back. Settings can change this per device.
 - **Time left**: devices show an estimate such as "About 9 h left" or "Full in 40 min"
   once they've been in use for a while.
-- **Battery history**: the arrow (›) on a device opens a graph of today; ‹ › step through the past week day by day. Switch to **7 days** to see the whole week, and click a day to see it on its own. Point at the graph to see the time and battery level at that moment. Times when the device was disconnected are greyed out.
+- **Battery history**: clicking a device opens its battery view with a graph of today; ‹ › step through the past week day by day. Switch to **7 days** to see the whole week, and click a day to see it on its own. Point at the graph to see the time and battery level at that moment. Times when the device was disconnected are greyed out.
 - **Refresh** (↻) reads all devices again. Battery Tray also updates by itself every 15
   seconds and as soon as a device connects or disconnects.
 
@@ -83,8 +84,8 @@ You can draw your own device icons as SVG files; see [icons/README.md](icons/REA
     - **When fully charged**: a notification when the device reaches 100% while
       charging, so you know when to unplug it. Off by default.
     - *Settings*
-    - **Pin to tray**: gives the device its own tray icon, the same as clicking it in
-      the main view.
+    - **Pin to tray**: gives the device its own tray icon, the same as its pin in the
+      main view.
     - **Tray icon**: **Number** writes the percentage inside the device outline;
       **Ring** draws the device inside a ring that fills up with the battery level
       (yellow and red when low). Each device has its own; Number by default.

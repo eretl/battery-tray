@@ -44,6 +44,8 @@ struct Case<'a> {
     span: ui::Span,
     /// The mouse over the history chart: how far across it (0–1) and down it (0–1).
     pointer: Option<(f32, f32)>,
+    /// The control under the mouse.
+    hover: Option<ui::Action>,
 }
 
 impl Case<'_> {
@@ -58,7 +60,7 @@ impl Case<'_> {
             self.readings.len(),
             self.expanded.map_or(String::new(), |e| format!(", device {e} open")),
             self.scroll,
-            self.pointer.map_or(String::new(), |p| format!(", mouse at {p:?}"))
+            self.pointer.map_or(String::new(), |p| format!(", mouse at {p:?}")) + &self.hover.map_or(String::new(), |h| format!(", over {h:?}"))
         )
     }
 }
@@ -122,6 +124,11 @@ fn render(case: &Case) -> Rendered {
         now,
         update: &case.update,
     };
+    if let Some(want) = case.hover {
+        // Hover is an index into the targets of the previous paint.
+        let out = ui::render_flyout(&mut Canvas::new(w, h), case.scale, &theme, false, &model);
+        model.hover = Some(out.targets.iter().position(|t| t.action == want).expect("the hovered control"));
+    }
     if let Some((fx, fy)) = case.pointer {
         // Where the chart is comes from a first rendering.
         let [x, y, cw, ch] = ui::render_flyout(&mut Canvas::new(w, h), case.scale, &theme, false, &model).chart.expect("a chart");
@@ -245,7 +252,7 @@ fn langs() -> Vec<&'static str> {
 }
 
 fn base(lang: &'static str, view: View, readings: &'static [Reading]) -> Case<'static> {
-    Case { lang, scale: 1.0, dark: true, accent_taskbar: false, view, readings, expanded: None, update: Status::Idle, scroll: 0.0, span: ui::Span::Day(0), pointer: None }
+    Case { lang, scale: 1.0, dark: true, accent_taskbar: false, view, readings, expanded: None, update: Status::Idle, scroll: 0.0, span: ui::Span::Day(0), pointer: None, hover: None }
 }
 
 /// A week of days ending at `now`, with names as long as Windows gives in the built-in
@@ -273,6 +280,10 @@ fn main_view() {
                 cases.push(Case { scale, dark, ..base(lang, View::Main, devices(set)) });
             }
             cases.push(Case { scroll: 1000.0, ..base(lang, View::Main, devices(set)) });
+        }
+        // A card and an unpinned device's pin under the mouse.
+        for hover in [ui::Action::Details(1), ui::Action::Pin(1)] {
+            cases.push(Case { hover: Some(hover), ..base(lang, View::Main, devices(1)) });
         }
     }
     run_cases(cases);
@@ -467,13 +478,61 @@ fn no_days_means_an_empty_chart() {
 }
 
 #[test]
-fn details_have_a_settings_button_beside_the_title() {
+fn details_have_pin_and_settings_buttons_beside_the_title() {
     for lang in langs() {
         let r = render(&base(lang, View::Details(2), devices(1)));
         let gear = r.out.targets.iter().find(|t| t.action == ui::Action::DeviceSettings(2)).expect("settings button");
-        let title = r.shown.runs.iter().find(|t| t.rect[1] < 50.0 * r.scale && t.text != "\u{E72B}" && t.text != "\u{E713}").expect("title");
-        assert!(title.rect[0] + title.rect[2] <= gear.rect[0], "{lang}: the title runs under the settings button");
+        let pin = r.out.targets.iter().find(|t| t.action == ui::Action::Pin(2)).expect("pin button");
+        assert!(pin.rect[0] + pin.rect[2] <= gear.rect[0], "{lang}: the pin is left of the gear");
+        let title = r.shown.runs.iter().find(|t| t.rect[1] < 50.0 * r.scale && !t.icon).expect("title");
+        assert!(title.rect[0] + title.rect[2] <= pin.rect[0], "{lang}: the title runs under the pin button");
     }
+    // Filled pin (accent) for a pinned device, outline for the others. The renders pin
+    // the first device.
+    let icons = |i| render(&base("en", View::Details(i), devices(1))).shown.runs.iter().filter(|t| t.icon).map(|t| t.text.clone()).collect::<Vec<_>>();
+    assert!(icons(0).contains(&"\u{E842}".to_string()), "pinned: {:?}", icons(0));
+    assert!(icons(1).contains(&"\u{E718}".to_string()) && !icons(1).contains(&"\u{E842}".to_string()), "not pinned: {:?}", icons(1));
+}
+
+/// A main view card opens the device's details; only its pin button pins it. The pin
+/// shows when pinned, or while the card or the pin is under the mouse.
+#[test]
+fn cards_open_details_and_only_the_pin_pins() {
+    use ui::Action::*;
+    let r = render(&base("en", View::Main, devices(0)));
+    let actions: Vec<_> = r.out.targets.iter().map(|t| t.action).collect();
+    assert_eq!(actions, vec![Details(0), Pin(0), Details(1), Pin(1), OpenSettings, Refresh]);
+    for i in 0..2 {
+        let card = r.out.targets.iter().find(|t| t.action == Details(i)).unwrap().rect;
+        let pin = r.out.targets.iter().find(|t| t.action == Pin(i)).unwrap().rect;
+        assert!(pin[0] >= card[0] && pin[1] >= card[1] && pin[0] + pin[2] <= card[0] + card[2] && pin[1] + pin[3] <= card[1] + card[3], "the pin is on its card");
+        assert!(pin[2] * pin[3] * 20.0 < card[2] * card[3], "the pin is small, not the card");
+    }
+    // Device 0 is pinned in the renders; device 1 isn't.
+    let pins = |hover| {
+        let r = render(&Case { hover, ..base("en", View::Main, devices(0)) });
+        let n = |g: &str| r.shown.runs.iter().filter(|t| t.text == g).count();
+        (n("\u{E842}"), n("\u{E718}"))
+    };
+    assert_eq!(pins(None), (1, 0), "only the pinned device shows its pin");
+    assert_eq!(pins(Some(Details(1))), (1, 1), "the card under the mouse shows its pin");
+    assert_eq!(pins(Some(Pin(1))), (1, 1), "the pin under the mouse shows");
+    assert_eq!(pins(Some(Details(0))), (1, 0), "a pinned device's pin stays filled");
+}
+
+/// The main view's hint says how to pin, and fits without being cut off.
+#[test]
+fn the_pin_hint_fits_in_every_language() {
+    let mut cut = Vec::new();
+    for lang in langs() {
+        for scale in [1.0, 2.0] {
+            let r = render(&Case { scale, ..base(lang, View::Main, devices(0)) });
+            if !r.shown.runs.iter().any(|t| t.text == i18n::tr().pin_hint) {
+                cut.push(format!("{lang} x{scale}"));
+            }
+        }
+    }
+    assert!(cut.is_empty(), "the hint is cut off: {cut:?}");
 }
 
 #[test]

@@ -1196,12 +1196,12 @@ fn perform(hwnd: HWND, action: ui::Action) {
                 a.hover = None;
                 a.pressed = None;
                 // Keep keyboard users on a sensible control: the back button, or the
-                // control that opened the page. Main view targets: per visible device a
-                // row and a details button, then gear and refresh.
+                // control that opened the page. Main view targets: per visible device its
+                // card (details) and its pin button, then gear and refresh.
                 let visible: Vec<usize> = (0..a.readings.len()).filter(|&k| !a.hidden.contains(&a.readings[k].name)).collect();
                 a.focus = a.focus_visible.then(|| match (a.view, from) {
                     (ui::View::Main, ui::View::Details(i)) => {
-                        visible.iter().position(|&k| k == i).map_or(0, |p| 2 * p + 1)
+                        visible.iter().position(|&k| k == i).map_or(0, |p| 2 * p)
                     }
                     (ui::View::Main, _) => 2 * visible.len(),
                     _ => 0,
@@ -1376,13 +1376,13 @@ fn build_flyout_a11y_model(_hwnd: HWND) -> Option<a11y::Model> {
                 let mut it = Item { rect, state: STATE_FOCUSABLE, action: Some("Press"), role: ROLE_PUSHBUTTON, ..Default::default() };
                 match t.action {
                     Pin(i) => {
-                        let pinned = a.pinned.contains(&name_of(i));
-                        it.name = reading(i).map(full).unwrap_or_default();
-                        if pinned {
-                            it.name += &format!(", {}", tr.pinned);
-                            it.state |= STATE_PRESSED;
+                        // The pin button of a main view card or the details header.
+                        it.name = format!("{}: {}", name_of(i), tr.pin_to_tray);
+                        it.role = ROLE_CHECKBUTTON;
+                        it.action = Some("Toggle");
+                        if a.pinned.contains(&name_of(i)) {
+                            it.state |= STATE_CHECKED;
                         }
-                        it.description = Some(tr.pin_hint.to_string());
                     }
                     PinSwitch(i) => {
                         it.name = format!("{}: {}", name_of(i), tr.pin_to_tray);
@@ -1393,7 +1393,14 @@ fn build_flyout_a11y_model(_hwnd: HWND) -> Option<a11y::Model> {
                             it.state |= STATE_CHECKED;
                         }
                     }
-                    Details(i) => it.name = format!("{}: {}", name_of(i), tr.details),
+                    Details(i) => {
+                        // A main view card: the device and its state; it opens details.
+                        it.name = reading(i).map(full).unwrap_or_default();
+                        if a.pinned.contains(&name_of(i)) {
+                            it.name += &format!(", {}", tr.pinned);
+                        }
+                        it.description = Some(tr.details.to_string());
+                    }
                     Refresh => it.name = tr.refresh.to_string(),
                     OpenSettings => it.name = tr.settings.to_string(),
                     DeviceSettings(i) => it.name = format!("{}: {}", name_of(i), tr.settings),
