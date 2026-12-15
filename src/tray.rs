@@ -183,7 +183,7 @@ impl NotifyIcon {
                 None => NIIF_WARNING,
             };
             let _ok = Shell_NotifyIconW(NIM_MODIFY, &d);
-            debug_log!("balloon uid={} ok={_ok} err={}", self.uid, GetLastError());
+            debug_log!("balloon ok={_ok} err={}", GetLastError());
             if let Some(h) = big {
                 DestroyIcon(h);
             }

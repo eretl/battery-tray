@@ -5,6 +5,7 @@
 //! `%LOCALAPPDATA%\BatteryTray\history.tsv` (time, name, level, charging) and the last
 //! 7 days are kept.
 
+use crate::devices::clean_name;
 use std::collections::HashMap;
 use std::fs::OpenOptions;
 use std::io::Write;
@@ -70,7 +71,7 @@ impl History {
         let mut out = String::new();
         for (name, v) in &self.devices {
             for s in v {
-                out += &format!("{}\t{}\t{}\t{}\n", s.t, name, s.level, s.charging as u8);
+                out += &format!("{}\t{}\t{}\t{}\n", s.t, clean_name(name), s.level, s.charging as u8);
             }
         }
         let _ = std::fs::write(file, out);
@@ -96,7 +97,9 @@ impl History {
             };
             if due {
                 v.push(Sample { t, level: st.level, charging: st.charging });
-                lines += &format!("{t}\t{}\t{}\t{}\n", r.name, st.level, st.charging as u8);
+                // Cleaned here too (names already are, in `poll_all`): a tab or line break in a
+                // name would split this line.
+                lines += &format!("{t}\t{}\t{}\t{}\n", clean_name(&r.name), st.level, st.charging as u8);
             }
             let cutoff = t.saturating_sub(KEEP);
             if v.first().is_some_and(|s| s.t < cutoff) {

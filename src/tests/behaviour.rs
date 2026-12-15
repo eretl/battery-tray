@@ -300,3 +300,10 @@ fn removing_a_device_forgets_its_alert_state() {
     // Back with the same low level: it alerts again, as a new device would.
     assert_eq!(step(&mut a, 15, false, t).fire.len(), 1);
 }
+
+#[test]
+fn saved_lists_cannot_gain_lines_from_a_name() {
+    let names = ["Pad\r\nInjected".to_string(), "G305".to_string()];
+    assert_eq!(crate::list_text(&names), "Pad  Injected\nG305");
+    assert_eq!(crate::list_text(&names).lines().count(), 2);
+}

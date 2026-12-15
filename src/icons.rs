@@ -147,7 +147,7 @@ impl Icon {
     fn draw(&self, n: usize, charging: bool, skip_charging: bool, ring: bool) -> Vec<f32> {
         let (s, ox, oy) = self.transform(n);
         let ring = ring && self.has_ring;
-        let ctx = Ctx { n, s, ox, oy, charging, skip_charging, ring, root: &self.root, drawn: Default::default() };
+        let ctx = Ctx { n, s, ox, oy, charging, skip_charging, ring, root: &self.root, drawn: Default::default(), masks: Default::default() };
         ctx.node(&self.root, &Style::default(), false, 0).a
     }
 }
@@ -675,6 +675,8 @@ struct Ctx<'a> {
     root: &'a Node,
     /// Elements drawn so far (see `MAX_DRAWN`).
     drawn: std::cell::Cell<u32>,
+    /// Masks being drawn: a mask used again inside itself is skipped.
+    masks: std::cell::RefCell<Vec<String>>,
 }
 
 impl Ctx<'_> {
@@ -743,12 +745,15 @@ impl Ctx<'_> {
             out.scale(&vec![o.clamp(0.0, 1.0); self.n * self.n]);
         }
         if let Some(id) = node.attr("mask").and_then(|m| m.trim().strip_prefix("url(#")).and_then(|m| m.strip_suffix(')')) {
-            if let Some(m) = self.root.find_id(id).filter(|m| m.name == "mask") {
+            let cycle = self.masks.borrow().iter().any(|m| m == id);
+            if let Some(m) = self.root.find_id(id).filter(|m| m.name == "mask" && !cycle && depth < MAX_DEPTH as u32) {
                 // Luminance mask: white keeps, black removes.
+                self.masks.borrow_mut().push(id.to_string());
                 let mut mask = Layer::new(self.n);
                 for c in &m.children {
                     mask.over(&self.node(c, &Style::default(), true, depth + 1));
                 }
+                self.masks.borrow_mut().pop();
                 out.scale(&mask.v);
             }
         }
@@ -873,7 +878,14 @@ mod tests {
         // A mask containing an element that uses the same mask: would recurse forever.
         let cycle = r##"<svg viewBox="0 0 24 24" data-glyph="E700"><mask id="m"><rect width="24" height="24" fill="#fff" mask="url(#m)"/></mask><rect width="24" height="24" mask="url(#m)"/></svg>"##;
         let icon = Icon::parse(cycle).expect("parses");
-        let _ = icon.render(24, false); // returns instead of overflowing the stack
+        // The inner use of the mask is skipped, so the mask is the plain white rectangle.
+        let px = icon.render(24, false);
+        assert!(px.iter().sum::<f32>() > 0.0);
+        let start = std::time::Instant::now();
+        for _ in 0..100 {
+            let _ = icon.render(24, false);
+        }
+        assert!(start.elapsed().as_millis() < 2000, "a self-referencing mask is drawn once, not to the depth limit");
         // Nesting deeper than any icon needs is refused, not walked recursively.
         let deep = format!(r#"<svg viewBox="0 0 24 24">{}<rect width="1" height="1"/>{}</svg>"#, "<g>".repeat(100_000), "</g>".repeat(100_000));
         assert!(Icon::parse(&deep).is_none());

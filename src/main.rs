@@ -265,9 +265,25 @@ pub(crate) fn load_list(value: &str) -> Vec<String> {
     String::from_utf16_lossy(&buf[..len]).split('\n').filter(|s| !s.is_empty()).map(String::from).collect()
 }
 
+pub fn list_text(names: &[String]) -> String {
+    names.iter().map(|n| n.replace(['\r', '\n'], " ")).collect::<Vec<_>>().join("\n")
+}
+
+/// "name<TAB>level" lines; names cleaned so they can't add fields or lines.
+fn save_alert_levels(levels: &[(String, u8)]) {
+    save_list("AlertLevels", &levels.iter().map(|(n, l)| format!("{}\t{l}", devices::clean_name(n))).collect::<Vec<_>>());
+}
+
+/// "name<TAB>1|0" lines (see `keeps_offline_icon`).
+fn save_offline_icons(icons: &[(String, bool)]) {
+    save_list("OfflineIcons", &icons.iter().map(|(n, k)| format!("{}\t{}", devices::clean_name(n), u8::from(*k))).collect::<Vec<_>>());
+}
+
+/// Saves one entry per line. Line breaks inside an entry become spaces, so an entry
+/// (a device name) can't add lines of its own.
 pub(crate) fn save_list(value: &str, names: &[String]) {
     let value: Vec<u16> = value.encode_utf16().chain([0]).collect();
-    let v: Vec<u16> = names.join("\n").encode_utf16().chain([0]).collect();
+    let v: Vec<u16> = list_text(names).encode_utf16().chain([0]).collect();
     unsafe {
         RegSetKeyValueW(HKEY_CURRENT_USER, SETTINGS_KEY, value.as_ptr(), REG_SZ, v.as_ptr() as _, (v.len() * 2) as u32);
     }
@@ -357,10 +373,8 @@ fn confirm_remove(hwnd: HWND, i: usize) {
         for (list, value) in [(&a.pinned, "Pinned"), (&a.hidden, "Hidden"), (&a.full_alerts, "FullAlerts"), (&a.seen, "SeenDevices")] {
             save_list(value, list);
         }
-        let levels: Vec<String> = a.alert_levels.iter().map(|(n, l)| format!("{n}\t{l}")).collect();
-        save_list("AlertLevels", &levels);
-        let icons: Vec<String> = a.offline_icons.iter().map(|(n, k)| format!("{n}\t{}", u8::from(*k))).collect();
-        save_list("OfflineIcons", &icons);
+        save_alert_levels(&a.alert_levels);
+        save_offline_icons(&a.offline_icons);
         a.expanded = None;
         a.focus = None;
         update_tray(a);
@@ -405,8 +419,7 @@ fn choose_alert_level(hwnd: HWND, i: usize) {
         if level != DEFAULT_ALERT {
             a.alert_levels.push((name.clone(), level));
         }
-        let lines: Vec<String> = a.alert_levels.iter().map(|(n, l)| format!("{n}\t{l}")).collect();
-        save_list("AlertLevels", &lines);
+        save_alert_levels(&a.alert_levels);
         save_list("NoAlerts", &[]);
         a.alerts.alerted.remove(&name); // re-evaluate against the new level
     });
@@ -1123,8 +1136,7 @@ fn perform(hwnd: HWND, action: ui::Action) {
                 let (name, keep) = (r.name.clone(), !keeps_offline_icon(Some(r.kind), &r.name, &a.offline_icons));
                 a.offline_icons.retain(|(n, _)| *n != name);
                 a.offline_icons.push((name, keep));
-                let lines: Vec<String> = a.offline_icons.iter().map(|(n, k)| format!("{n}\t{}", u8::from(*k))).collect();
-                save_list("OfflineIcons", &lines);
+                save_offline_icons(&a.offline_icons);
                 update_tray(a);
             });
         }

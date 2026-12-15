@@ -300,7 +300,7 @@ impl super::Provider for Lightspeed {
                         Kind::Headset => "h",
                         _ => "m",
                     };
-                    format!("{pid:04X}\t{k}\t{name}")
+                    format!("{pid:04X}\t{k}\t{}", super::clean_name(name))
                 })
                 .collect();
             crate::save_list("ReceiverNames", &lines);

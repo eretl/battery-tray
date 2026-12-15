@@ -18,6 +18,8 @@ const VALVE: u16 = 0x28DE;
 /// Built-in controllers that are not separate devices (Steam Deck).
 const SKIP_PIDS: &[u16] = &[0x1205];
 /// How long to listen for status reports during a live read.
+/// Reports read from one channel before moving on to the next.
+const READS_PER_ROUND: usize = 32;
 const LISTEN: Duration = Duration::from_millis(1500);
 
 const TYPE_WIRELESS: u8 = 0x03;
@@ -91,9 +93,11 @@ impl Provider for Valve {
         let mut buf = [0u8; 65];
         while Instant::now() < end && channels.iter().any(|c| c.state.is_none()) {
             for c in channels.iter_mut().filter(|c| c.state.is_none()) {
-                // Bounded by the deadline too: a device that keeps sending other
-                // reports would otherwise keep this loop going forever.
-                while let Ok(n) = c.dev.read_timeout(&mut buf, 5) {
+                // At most READS_PER_ROUND reports per channel per round, and never past
+                // the deadline: a device that keeps sending other reports can't hold
+                // this loop.
+                for _ in 0..READS_PER_ROUND {
+                    let Ok(n) = c.dev.read_timeout(&mut buf, 5) else { break };
                     if n == 0 || Instant::now() >= end {
                         break;
                     }
