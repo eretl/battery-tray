@@ -1,0 +1,17 @@
+[package]
+name = "hid-probe"
+version = "1.0.0"
+edition = "2024"
+description = "Lists HID devices and records their reports, to add battery support for new devices to Battery Tray."
+publish = false
+
+[dependencies]
+hidapi = "2.6.7"
+
+[profile.release]
+opt-level = "z"
+lto = true
+strip = true
+
+# Not part of the Battery Tray package; built on its own.
+[workspace]
