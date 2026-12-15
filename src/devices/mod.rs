@@ -63,6 +63,7 @@ pub trait Provider: Send {
 /// HID devices read by the [`hid::Hid`] add-in, in the order they are listed.
 pub const HID_DEVICES: &[hid::HidSpec] = &[
     logitech::G305,
+    logitech::PRO_X_2,
     steelseries::ARCTIS_NOVA_7X_GEN2,
 ];
 

@@ -61,7 +61,7 @@ Battery readers are add-ins in [`src/devices/`](src/devices):
 | --- | --- |
 | `mod.rs` | The `Provider` trait, and the list of add-ins and HID devices. |
 | `hid.rs` | Generic HID add-in: finds and opens each device in `HID_DEVICES`. |
-| `logitech.rs` | Logitech HID++ 2.0 (`hidpp20_battery`) and the G305 entry. |
+| `logitech.rs` | Logitech HID++ 2.0 (`hidpp20_battery`) and the G305 entry; the PRO X 2 LIGHTSPEED headset's vendor protocol. |
 | `steelseries.rs` | SteelSeries Arctis status report and the Arctis Nova 7X Gen 2 entry. |
 | `bluetooth.rs` | All paired Bluetooth devices that report a battery level. |
 | `valve.rs` | Experimental: Valve controllers (VID 28DE), read from their status reports. |

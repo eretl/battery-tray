@@ -29,6 +29,7 @@ Windows SmartScreen may warn you the first time, because the app isn't signed. C
 | Device | Notes |
 | --- | --- |
 | Logitech G305 | On its LIGHTSPEED receiver |
+| Logitech PRO X 2 LIGHTSPEED headset | On its LIGHTSPEED receiver; shows when it is charging. **New**, not yet tested with a real headset |
 | SteelSeries Arctis Nova 7X Gen 2 | On its USB dongle; shows when it is charging |
 | Bluetooth devices that report their battery to Windows | Appear automatically, e.g. the Xbox Wireless Controller |
 | Valve Steam Controller | **Experimental**, not yet tested with a real controller |
