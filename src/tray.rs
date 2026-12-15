@@ -16,8 +16,12 @@ pub struct NotifyIcon {
     hwnd: HWND,
     pub uid: u32,
     guid: GUID,
+    /// The icon shown now: one of `frames`, not owned separately.
     hicon: HICON,
     tip: String,
+    /// Icons made so far for what the icon currently shows, by frame (the charging pulse
+    /// step; a steady icon has one). Reused instead of redrawn; cleared by `clear_frames`.
+    frames: Vec<(u32, HICON)>,
 }
 
 /// FNV-1a based, deterministic GUID for (exe path, key).
@@ -95,7 +99,7 @@ impl NotifyIcon {
     }
 
     pub fn new(hwnd: HWND, uid: u32, key: &str) -> Self {
-        let mut me = NotifyIcon { hwnd, uid, guid: stable_guid(key), hicon: null_mut(), tip: String::new() };
+        let mut me = NotifyIcon { hwnd, uid, guid: stable_guid(key), hicon: null_mut(), tip: String::new(), frames: Vec::new() };
         me.add();
         me
     }
@@ -113,15 +117,41 @@ impl NotifyIcon {
         }
     }
 
-    pub fn set(&mut self, rgba: Option<(&[u8], i32)>, tip: &str) {
-        let mut flags = 0;
-        let old = self.hicon;
-        if let Some((px, n)) = rgba {
-            let h = hicon_from_rgba(px, n);
-            if !h.is_null() {
-                self.hicon = h;
-                flags |= NIF_ICON;
+    /// Forgets the cached frames (what the icon shows changed). The icon on screen stays
+    /// until the next `show`.
+    pub fn clear_frames(&mut self) {
+        for &(_, h) in &self.frames {
+            if h != self.hicon {
+                unsafe { DestroyIcon(h) };
             }
+        }
+        self.frames.clear();
+        // The shown icon is kept alive until it is replaced (see `show`).
+        if !self.hicon.is_null() {
+            self.frames.push((u32::MAX, self.hicon));
+        }
+    }
+
+    /// Shows frame `frame`, drawing it with `draw` (RGBA, `n`×`n`) only the first time,
+    /// and sets the tooltip.
+    pub fn show(&mut self, frame: u32, n: i32, draw: impl FnOnce() -> Vec<u8>, tip: &str) {
+        let mut flags = 0;
+        let h = match self.frames.iter().find(|(f, _)| *f == frame) {
+            Some(&(_, h)) => h,
+            None => {
+                let h = hicon_from_rgba(&draw(), n);
+                if !h.is_null() {
+                    self.frames.push((frame, h));
+                }
+                h
+            }
+        };
+        let mut stale = None;
+        if !h.is_null() && h != self.hicon {
+            // A stale icon kept by `clear_frames` goes once it is no longer shown.
+            stale = self.frames.iter().position(|&(f, o)| f == u32::MAX && o == self.hicon).map(|i| self.frames.remove(i).1);
+            self.hicon = h;
+            flags |= NIF_ICON;
         }
         if tip != self.tip {
             self.tip = tip.to_string();
@@ -132,7 +162,7 @@ impl NotifyIcon {
             // shell drops the standard tooltip (an icon-only update used to turn it off).
             unsafe { Shell_NotifyIconW(NIM_MODIFY, &self.data(flags | NIF_TIP | NIF_SHOWTIP)) };
         }
-        if flags & NIF_ICON != 0 && !old.is_null() {
+        if let Some(old) = stale {
             unsafe { DestroyIcon(old) };
         }
     }
@@ -177,8 +207,8 @@ impl Drop for NotifyIcon {
     fn drop(&mut self) {
         unsafe {
             Shell_NotifyIconW(NIM_DELETE, &self.data(0));
-            if !self.hicon.is_null() {
-                DestroyIcon(self.hicon);
+            for &(_, h) in &self.frames {
+                DestroyIcon(h);
             }
         }
     }

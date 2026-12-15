@@ -71,7 +71,8 @@ const ANIM_TIMER: usize = 3;
 /// Charging pulse of the tray icons: runs while a tray icon shows a charging device.
 const PULSE_TIMER: usize = 4;
 const PULSE_MS: u64 = 2400; // one slow breath
-const PULSE_STEPS: u8 = 16;
+const PULSE_STEPS: u8 = 12; // brightness levels; each is drawn once and cached
+const PULSE_TICK_MS: u32 = 125;
 const CMD_REFRESH: u32 = 1;
 const CMD_QUIT: u32 = 2;
 const CMD_SETTINGS: u32 = 3;
@@ -446,8 +447,9 @@ struct TrayEntry {
     /// "" = automatic (lowest battery); otherwise the pinned device's name.
     key: String,
     icon: tray::NotifyIcon,
-    /// What the icon shows (kind, device, state, style, pulse step, theme, size): redrawn only when it changes.
-    drawn: Option<(Option<Kind>, Option<String>, Option<State>, ui::TrayStyle, u8, SysTheme, i32)>,
+    /// What the icon shows (kind, device, state, style, theme, size). When it changes, the
+    /// icon's cached frames are dropped; pulse steps are frames of the same key.
+    drawn: Option<(Option<Kind>, Option<String>, Option<State>, ui::TrayStyle, SysTheme, i32)>,
 }
 
 fn clamp_tip(mut tip: String) -> String {
@@ -495,12 +497,11 @@ fn update_tray(app: &mut App) {
         let charging = state.is_some_and(|s| s.charging);
         any_charging |= charging;
         let pulse = if charging && animate { app.pulse } else { PULSE_STEPS };
-        let key = (kind, name, state, app.tray_style, pulse, app.theme, size);
-        let pixels = (e.drawn.as_ref() != Some(&key)).then(|| {
-            let p = pulse as f32 / PULSE_STEPS as f32;
-            ui::tray_icon(size as usize, kind, key.1.as_deref(), state, app.tray_style, p, &t)
-        });
-        e.drawn = Some(key);
+        let key = (kind, name, state, app.tray_style, app.theme, size);
+        if e.drawn.as_ref() != Some(&key) {
+            e.icon.clear_frames();
+        }
+        let draw = || ui::tray_icon(size as usize, kind, key.1.as_deref(), state, app.tray_style, pulse as f32 / PULSE_STEPS as f32, &t);
 
         let tip = if !app.have_readings {
             i18n::tr().tip_reading.to_string()
@@ -518,7 +519,8 @@ fn update_tray(app: &mut App) {
         } else {
             dev.as_ref().map(describe).unwrap_or_default()
         };
-        e.icon.set(pixels.as_deref().map(|p| (p, size)), &clamp_tip(tip));
+        e.icon.show(pulse as u32, size, draw, &clamp_tip(tip));
+        e.drawn = Some(key);
     }
     app.trays = trays;
 
@@ -528,7 +530,7 @@ fn update_tray(app: &mut App) {
         app.pulsing = pulse;
         unsafe {
             if pulse {
-                SetTimer(app.hwnd, PULSE_TIMER, 100, None);
+                SetTimer(app.hwnd, PULSE_TIMER, PULSE_TICK_MS, None);
             } else {
                 KillTimer(app.hwnd, PULSE_TIMER);
                 app.pulse = PULSE_STEPS;
