@@ -1043,19 +1043,29 @@ fn scroll_list(
     let max_scroll = (full - view).max(0.0);
     let off = (scroll.clamp(0.0, max_scroll) * s).round();
     let band = [y0, y0 + view * s];
-    let mut lc = Canvas::new(c.w, (full * s).ceil().max(1.0) as usize);
+    // Only the visible band is drawn: the list canvas is as tall as the band, items are
+    // drawn shifted up by the scroll offset, and items wholly outside it go to a one-row
+    // scratch canvas instead, which still registers their targets (keyboard focus and
+    // screen readers see every item) but draws next to nothing. With many devices this
+    // keeps a frame's time and memory to what is on screen.
+    let band_h = (band[1] - band[0]).ceil().max(1.0) as usize;
+    let mut lc = Canvas::new(c.w, band_h);
+    let mut scratch = Canvas::new(c.w, 1);
     #[cfg(test)]
     {
         lc.hide_text = c.hide_text;
+        scratch.hide_text = true;
     }
-    tg.scrolled = Some((y0 - off, band));
+    tg.scrolled = Some((y0, band));
     let mut y = 0.0;
     for i in 0..n {
-        item(i, &mut lc, y, tg);
+        let (top, bottom) = (y - off, y - off + heights[i] * s);
+        let target = if bottom <= 0.0 || top >= band_h as f32 { &mut scratch } else { &mut lc };
+        item(i, target, top, tg);
         y += (heights[i] + ROW_GAP) * s;
     }
     tg.scrolled = None;
-    c.composite(&lc, off as i32, y0 as i32, (band[1] - band[0]).ceil() as i32);
+    c.composite(&lc, 0, y0 as i32, band_h as i32);
     if max_scroll > 0.0 {
         // Thin WinUI-style scroll indicator at the right edge.
         let track = band[1] - band[0];

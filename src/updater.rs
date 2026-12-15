@@ -357,6 +357,42 @@ mod tests {
         format!(r#"{{"url":"x","tag_name": "v1.2.0","name":"1.2.0","assets":[{}]}}"#, assets.join(","))
     }
 
+    /// A release with 200 assets parses fast (the response is read on every check).
+    #[cfg(not(debug_assertions))]
+    #[test]
+    fn large_release_json_parses_fast() {
+        let assets: Vec<String> = (0..200)
+            .map(|k| asset(&format!("file{k}.zip"), Some(D1), &format!("https://github.com/o/r/releases/download/v1.2.0/file{k}.zip")))
+            .collect();
+        let json = release(&assets);
+        // Best of 10 runs: the other tests run at the same time.
+        let best = (0..10)
+            .map(|_| {
+                let t = std::time::Instant::now();
+                std::hint::black_box(parse_release(&json, "o/r"));
+                t.elapsed()
+            })
+            .min()
+            .unwrap();
+        assert!(best < std::time::Duration::from_millis(5), "200-asset release took {best:?}");
+    }
+
+    /// Hashing the installer (about 2.5 MB) before running it must not stall the update.
+    #[cfg(not(debug_assertions))]
+    #[test]
+    fn sha256_of_an_installer_is_fast() {
+        let data = vec![0x5Au8; 4 << 20];
+        let took = (0..3)
+            .map(|_| {
+                let t = std::time::Instant::now();
+                std::hint::black_box(sha256(&data));
+                t.elapsed()
+            })
+            .min()
+            .unwrap();
+        assert!(took < std::time::Duration::from_millis(200), "4 MB took {took:?}");
+    }
+
     #[test]
     fn release_json() {
         let json = release(&[

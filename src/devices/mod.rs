@@ -18,7 +18,7 @@ pub struct State {
     pub charging: bool,
 }
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Kind {
     Mouse,
     Headset,

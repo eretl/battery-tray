@@ -55,6 +55,22 @@ pub struct Icon {
 /// The icon for a device: `icons/<name>.svg` next to the exe, then the kind's file next to
 /// the exe, then the built-in kind file.
 pub fn get(kind: Option<Kind>, name: Option<&str>) -> Arc<Icon> {
+    // Resolved lookups, by kind then device name: found again without allocating (this
+    // runs for every device row of every frame).
+    static RESOLVED: OnceLock<Mutex<HashMap<Option<Kind>, HashMap<String, Arc<Icon>>>>> = OnceLock::new();
+    let resolved = RESOLVED.get_or_init(Default::default);
+    if let Some(icon) = resolved.lock().unwrap_or_else(|e| e.into_inner()).get(&kind).and_then(|m| m.get(name.unwrap_or(""))) {
+        return icon.clone();
+    }
+    let icon = resolve(kind, name);
+    let mut r = resolved.lock().unwrap_or_else(|e| e.into_inner());
+    r.entry(kind).or_default().insert(name.unwrap_or("").to_string(), icon.clone());
+    icon
+}
+
+/// Finds the icon file for a device (by name, then kind, then built in), parsing each file
+/// once.
+fn resolve(kind: Option<Kind>, name: Option<&str>) -> Arc<Icon> {
     static CACHE: OnceLock<Mutex<HashMap<String, Option<Arc<Icon>>>>> = OnceLock::new();
     let cache = CACHE.get_or_init(Default::default);
     let load = |file: &str, builtin: bool| -> Option<Arc<Icon>> {
@@ -871,6 +887,23 @@ mod tests {
             assert_ne!(icon.render_pulse(10, false, 1.0, true), icon.render(10, false), "{name}.svg ring drawing not used");
             assert_ne!(icon.render_pulse(16, true, 0.0, false), icon.render(16, true), "{name}.svg doesn't pulse");
         }
+    }
+
+    /// Parsing every built-in icon happens at startup (first use); keep it cheap.
+    #[cfg(not(debug_assertions))]
+    #[test]
+    fn builtin_icons_parse_fast() {
+        let each = (0..10)
+            .map(|_| {
+                let t = std::time::Instant::now();
+                for (_, src) in BUILTIN {
+                    std::hint::black_box(Icon::parse(src));
+                }
+                t.elapsed()
+            })
+            .min()
+            .unwrap();
+        assert!(each < std::time::Duration::from_millis(5), "all icons took {each:?}");
     }
 
     #[test]

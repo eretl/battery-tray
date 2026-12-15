@@ -3,8 +3,9 @@
 //! measured on a desktop PC (Ryzen-class, 2026), so slower CI machines pass, but an
 //! accidental redraw loop or a slow path in the renderer does not.
 //! `PERF_REPORT=1 cargo test --release perf -- --test-threads=1 --nocapture` prints the
-//! times; measured when set: tray icon 32 px 0.27 ms, pulse cycle 3.4 ms, main view
-//! 6 ms, settings 12 ms, details 2.4 ms, icons::get 0.4 µs, 200-device alerts 14 µs.
+//! times; measured when set: tray icon 32 px 0.25 ms, pulse cycle 3.3 ms, main view
+//! 4.4 ms, settings 13.6 ms (50 devices 15 ms), details 2.5 ms, icons::get < 1 µs,
+//! 200-device alerts 14 µs, poll_all overhead 0.09 ms. Memory: see `resources.rs`.
 
 #![cfg_attr(debug_assertions, allow(dead_code, unused_imports))]
 
@@ -158,4 +159,68 @@ fn slow_devices_dont_hold_up_the_others() {
     within("poll_all with three 400 ms add-ins", t.elapsed(), Duration::from_millis(800));
     let names: Vec<_> = readings.iter().map(|r| r.name.as_str()).collect();
     assert_eq!(names, ["A", "B", "C"]);
+}
+
+/// A device add-in that answers at once.
+struct Instant0(&'static str);
+
+impl crate::devices::Provider for Instant0 {
+    fn poll(&mut self, _live: bool) -> Vec<crate::devices::Reading> {
+        vec![crate::devices::Reading { kind: Kind::Mouse, name: self.0.into(), state: Some(State { level: 50, charging: false }) }]
+    }
+}
+
+/// Polling all add-ins at once (a thread each) must cost little more than the devices
+/// themselves: it runs every 15 s for as long as the app runs.
+#[cfg(not(debug_assertions))]
+#[test]
+fn polling_overhead_is_small() {
+    let mut providers: Vec<Box<dyn crate::devices::Provider>> =
+        vec![Box::new(Instant0("A")), Box::new(Instant0("B")), Box::new(Instant0("C")), Box::new(Instant0("D"))];
+    let took = avg(50, || {
+        std::hint::black_box(crate::devices::poll_all(&mut providers, false));
+    });
+    within("poll_all overhead, 4 add-ins", took, Duration::from_millis(2));
+}
+
+/// Many devices (Bluetooth can list dozens): the settings view, one open and scrolled,
+/// still draws within a frame.
+#[cfg(not(debug_assertions))]
+#[test]
+fn settings_with_many_devices() {
+    let (_, theme) = flyout_theme(&sys_theme(false, false, 0x0078D4));
+    let readings: Vec<_> = (0..50).map(|i| dev(Kind::Bluetooth, &format!("Bluetooth device {i}"), (i * 2) as u8, false)).collect();
+    let estimates = vec![None; readings.len()];
+    let none: Vec<String> = Vec::new();
+    let update = crate::updater::Status::Idle;
+    let model = FlyoutModel {
+        view: View::Settings,
+        readings: &readings,
+        status: "",
+        pinned: &none,
+        hidden: &none,
+        alert_levels: &[],
+        default_alert: 20,
+        full_alerts: &none,
+        offline_icons: &[],
+        expanded: Some(25),
+        startup: false,
+        tray_style: TrayStyle::Number,
+        tray_styles: &[],
+        hover: None,
+        pressed: None,
+        focus: None,
+        scroll: 2000.0,
+        estimates: &estimates,
+        history: &[],
+        now: 0,
+        update: &update,
+    };
+    let s = 2.0;
+    let h = ui::settings_height(50, true);
+    let took = avg(10, || {
+        let mut c = Canvas::new((ui::FLYOUT_W * s) as usize, (h * s) as usize);
+        std::hint::black_box(ui::render_flyout(&mut c, s, &theme, false, &model));
+    });
+    within("settings, 50 devices, 200%", took, Duration::from_millis(40));
 }

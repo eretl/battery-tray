@@ -209,6 +209,62 @@ mod tests {
         h.forget("missing"); // nothing to do, no panic
     }
 
+    #[test]
+    fn unchanged_readings_do_not_grow_the_history() {
+        let mut h = History { devices: HashMap::new(), file: None };
+        let r = [crate::tests::dev(crate::Kind::Mouse, "M", 50, false)];
+        for _ in 0..10_000 {
+            h.record(&r);
+        }
+        assert_eq!(h.samples("M").len(), 1, "a sample only when something changed or every 10 min");
+    }
+
+    #[test]
+    fn old_samples_are_dropped_as_new_ones_arrive() {
+        let mut h = History { devices: HashMap::new(), file: None };
+        let old = now() - KEEP - 3600;
+        h.devices.insert("M".into(), (0..1000).map(|k| Sample { t: old - k, level: 90, charging: false }).collect());
+        h.record(&[crate::tests::dev(crate::Kind::Mouse, "M", 50, false)]);
+        assert_eq!(h.samples("M").len(), 1, "samples older than a week are dropped");
+    }
+
+    /// A full week at the most samples a device can produce (one every 10 min, more when
+    /// the level changes): the estimate runs on every flyout frame of every device.
+    #[cfg(not(debug_assertions))]
+    #[test]
+    fn estimate_over_a_full_week_is_fast() {
+        let start = now() - KEEP + 60;
+        let v: Vec<Sample> = (0..3000u64).map(|k| Sample { t: start + k * 200, level: (100 - (k % 100)) as u8, charging: false }).collect();
+        let h = History { devices: HashMap::from([("d".to_string(), v)]), file: None };
+        let each = (0..20)
+            .map(|_| {
+                let t = std::time::Instant::now();
+                std::hint::black_box(estimate_text(&h, "d"));
+                t.elapsed()
+            })
+            .min()
+            .unwrap();
+        assert!(each < std::time::Duration::from_micros(500), "estimate took {each:?}");
+    }
+
+    /// Recording runs after every poll for every device.
+    #[cfg(not(debug_assertions))]
+    #[test]
+    fn recording_twenty_devices_is_fast() {
+        let mut h = History { devices: HashMap::new(), file: None };
+        let r: Vec<_> = (0..20).map(|k| crate::tests::dev(crate::Kind::Mouse, &format!("D{k}"), 50, false)).collect();
+        h.record(&r);
+        let each = (0..200)
+            .map(|_| {
+                let t = std::time::Instant::now();
+                h.record(&r);
+                t.elapsed()
+            })
+            .min()
+            .unwrap();
+        assert!(each < std::time::Duration::from_micros(100), "record took {each:?}");
+    }
+
     fn hist(samples: &[(u64, u8, bool)]) -> History {
         let base = now() - samples.last().unwrap().0;
         let v = samples.iter().map(|&(t, level, charging)| Sample { t: base + t, level, charging }).collect();
