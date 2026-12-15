@@ -25,6 +25,7 @@ notifications = 通知
 device_group = 设置
 low_battery = 电量低
 when_full = 充满电时
+pin_to_tray = 固定到托盘
 keep_offline = 断开连接时保留托盘图标
 remove_device = 移除设备
 remove_confirm = 移除并清除其设置和历史记录

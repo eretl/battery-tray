@@ -25,6 +25,7 @@ notifications = Notifications
 device_group = Settings
 low_battery = Low battery
 when_full = When fully charged
+pin_to_tray = Pin to tray
 keep_offline = Keep tray icon when disconnected
 remove_device = Remove device
 remove_confirm = Remove and forget its settings and history

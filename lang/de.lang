@@ -25,6 +25,7 @@ notifications = Benachrichtigungen
 device_group = Einstellungen
 low_battery = Niedriger Akkustand
 when_full = Wenn voll geladen
+pin_to_tray = An Taskleiste anheften
 keep_offline = Symbol behalten, wenn getrennt
 remove_device = Gerät entfernen
 remove_confirm = Entfernen, Einstellungen und Verlauf vergessen

@@ -47,7 +47,7 @@ macro_rules! strings {
 
 strings! {
     battery, reading, charging, low, on_battery, not_connected, refreshing, updated, pin_hint,
-    tip_reading, no_devices, refresh, quit, settings, tray_icon, style_number, style_ring, start_with_windows, devices, device_options, notifications, device_group, low_battery, when_full, keep_offline, remove_device, remove_confirm, show,
+    tip_reading, no_devices, refresh, quit, settings, tray_icon, style_number, style_ring, start_with_windows, devices, device_options, notifications, device_group, low_battery, when_full, pin_to_tray, keep_offline, remove_device, remove_confirm, show,
     alert_low, alert_critical, off, on, history, no_history, time_left, time_full, unit_d, unit_h,
     unit_min, hours_ago, now, details, back, pinned,
     version, check_updates, checking, up_to_date, update_available, update, downloading,

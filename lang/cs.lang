@@ -25,6 +25,7 @@ notifications = Oznámení
 device_group = Nastavení
 low_battery = Nízký stav baterie
 when_full = Po úplném nabití
+pin_to_tray = Připnout na lištu
 keep_offline = Ponechat ikonu po odpojení
 remove_device = Odebrat zařízení
 remove_confirm = Odebrat a zapomenout nastavení a historii

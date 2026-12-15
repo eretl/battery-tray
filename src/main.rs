@@ -1188,11 +1188,11 @@ fn perform(hwnd: HWND, action: ui::Action) {
                 update_tray(a);
             });
         }
-        Pin(i) | Show(i) => {
+        Pin(i) | PinSwitch(i) | Show(i) => {
             with_app(|a| {
                 let Some(name) = a.readings.get(i).map(|r| r.name.clone()) else { return };
                 match action {
-                    Pin(_) => {
+                    Pin(_) | PinSwitch(_) => {
                         toggle_name(&mut a.pinned, &name);
                         save_list("Pinned", &a.pinned);
                     }
@@ -1317,6 +1317,15 @@ fn build_flyout_a11y_model(_hwnd: HWND) -> Option<a11y::Model> {
                         }
                         it.description = Some(tr.pin_hint.to_string());
                     }
+                    PinSwitch(i) => {
+                        it.name = format!("{}: {}", name_of(i), tr.pin_to_tray);
+                        it.description = Some(tr.device_group.to_string()); // its group
+                        it.role = ROLE_CHECKBUTTON;
+                        it.action = Some("Toggle");
+                        if a.pinned.contains(&name_of(i)) {
+                            it.state |= STATE_CHECKED;
+                        }
+                    }
                     Details(i) => it.name = format!("{}: {}", name_of(i), tr.details),
                     Refresh => it.name = tr.refresh.to_string(),
                     OpenSettings => it.name = tr.settings.to_string(),
@@ -1357,9 +1366,10 @@ fn build_flyout_a11y_model(_hwnd: HWND) -> Option<a11y::Model> {
                         let keep = if keeps_offline_icon(kind_of(i), &name_of(i), &a.offline_icons) { tr.on } else { tr.off };
                         let style = tray_style_of(&name_of(i), a.tray_style, &a.tray_styles);
                         let style = tray_style_choices().iter().find(|(st, _)| *st == style).map_or("", |(_, l)| l);
+                        let pin = if a.pinned.contains(&name_of(i)) { tr.on } else { tr.off };
                         it.description = Some(format!(
-                            "{}: {low}. {}: {full}. {}: {style}. {}: {keep}.",
-                            tr.low_battery, tr.when_full, tr.tray_icon, tr.keep_offline
+                            "{}: {low}. {}: {full}. {}: {pin}. {}: {style}. {}: {keep}.",
+                            tr.low_battery, tr.when_full, tr.pin_to_tray, tr.tray_icon, tr.keep_offline
                         ));
                     }
                     KeepOffline(i) => {

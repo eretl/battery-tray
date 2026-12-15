@@ -25,6 +25,7 @@ notifications = Notificaciones
 device_group = Configuración
 low_battery = Batería baja
 when_full = Al cargarse por completo
+pin_to_tray = Anclar a la bandeja
 keep_offline = Mantener el icono al desconectarse
 remove_device = Quitar dispositivo
 remove_confirm = Quitar y olvidar su configuración e historial

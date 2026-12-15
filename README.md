@@ -82,6 +82,8 @@ You can draw your own device icons as SVG files; see [icons/README.md](icons/REA
     - **When fully charged**: a notification when the device reaches 100% while
       charging, so you know when to unplug it. Off by default.
     - *Settings*
+    - **Pin to tray**: gives the device its own tray icon, the same as clicking it in
+      the main view.
     - **Tray icon**: **Number** writes the percentage inside the device outline;
       **Ring** draws the device inside a ring that fills up with the battery level
       (yellow and red when low). Each device has its own; Number by default.

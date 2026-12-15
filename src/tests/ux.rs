@@ -309,10 +309,11 @@ fn open_device_card_has_both_groups_and_its_own_tray_style() {
     for lang in langs() {
         let (texts, actions) = tr(lang);
         let t = i18n::tr();
-        for want in [t.notifications, t.device_group, t.tray_icon, t.keep_offline, t.remove_device] {
+        for want in [t.notifications, t.device_group, t.pin_to_tray, t.tray_icon, t.keep_offline, t.remove_device] {
             assert!(texts.iter().any(|x| x == want || x.ends_with('…')), "{lang}: {want} missing");
         }
         assert!(actions.contains(&ui::Action::TrayStyle(1)), "{lang}: no tray style for the device");
+        assert!(actions.contains(&ui::Action::PinSwitch(1)), "{lang}: no Pin to tray switch");
         assert!(!actions.iter().any(|a| matches!(a, ui::Action::TrayStyle(k) if *k != 1)), "{lang}: tray style only in the open card");
     }
 }

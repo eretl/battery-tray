@@ -838,7 +838,7 @@ const SUBROW_H: f32 = 48.0;
 const DEVICE_H: f32 = DEVICE_HEAD_H + SUBROW_H;
 /// Height of a group heading inside an open device card (Notifications, Device).
 const GROUP_H: f32 = 36.0;
-const EXPAND_H: f32 = 5.0 * SUBROW_H + 2.0 * GROUP_H;
+const EXPAND_H: f32 = 6.0 * SUBROW_H + 2.0 * GROUP_H;
 
 /// Devices shown before a list scrolls. In `dev` builds `BATTERY_TRAY_MAX_ROWS` overrides
 /// it, to test scrolling.
@@ -908,6 +908,8 @@ pub enum View {
 pub enum Action {
     /// Pin/unpin `readings[i]` to the taskbar.
     Pin(usize),
+    /// Settings: the Pin to tray switch of `readings[i]` (same as clicking it in the main view).
+    PinSwitch(usize),
     Refresh,
     OpenSettings,
     /// From the details of `readings[i]`: Settings with that device's card open.
@@ -1356,10 +1358,20 @@ fn render_settings(c: &mut Canvas, s: f32, t: &Theme, m: &FlyoutModel, tg: &mut 
         c.text(&fo.regular, 14.0 * s, x + 52.0 * s, row_cy + 5.0 * s, &label, t.text);
         toggle(c, t, s, right - 40.0 * s, row_cy, full, hover);
 
-        // Tray icon style of this device's icon: ComboBox (Number / Ring).
+        // Pin to tray: switch (its own tray icon).
         let dy = dy + SUBROW_H * s;
         heading(c, dy, tr.device_group);
         let dy = dy + GROUP_H * s;
+        let row_cy = dy + SUBROW_H * s / 2.0;
+        let area = [x + 44.0 * s, dy + 8.0 * s, right + 8.0 * s - x - 44.0 * s, SUBROW_H * s - 16.0 * s];
+        let (hover, press) = tg.push(area, 4.0 * s, Action::PinSwitch(i));
+        subtle(c, t, area, 4.0 * s, (hover, press));
+        let label = ellipsize(&fo.regular, 14.0 * s, tr.pin_to_tray, right - 40.0 * s - 12.0 * s - x - 52.0 * s);
+        c.text(&fo.regular, 14.0 * s, x + 52.0 * s, row_cy + 5.0 * s, &label, t.text);
+        toggle(c, t, s, right - 40.0 * s, row_cy, m.pinned.contains(&r.name), hover);
+
+        // Tray icon style of this device's icon: ComboBox (Number / Ring).
+        let dy = dy + SUBROW_H * s;
         let row_cy = dy + SUBROW_H * s / 2.0;
         let style = crate::tray_style_of(&r.name, m.tray_style, m.tray_styles);
         let value = if style == TrayStyle::Ring { tr.style_ring } else { tr.style_number };
