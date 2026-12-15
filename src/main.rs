@@ -32,7 +32,7 @@ pub use devices::{Kind, Reading, State};
 
 use std::cell::RefCell;
 use std::ptr::null_mut;
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
@@ -53,6 +53,9 @@ use windows_sys::core::w;
 const POLL: Duration = Duration::from_secs(15);
 /// How often Bluetooth LE devices are asked for a fresh level (wakes their radio).
 const LIVE_BT_EVERY: Duration = Duration::from_secs(60);
+/// With Windows' Energy saver on, polls are this many times rarer.
+const SAVER_SLOWDOWN: u32 = 4;
+const SAVER_LIVE_SLOWDOWN: u32 = 5;
 
 const WM_APP_READINGS: u32 = WM_APP + 1;
 pub const WM_APP_TRAY: u32 = WM_APP + 2;
@@ -488,7 +491,7 @@ fn update_tray(app: &mut App) {
     let t = tray_theme(&app.theme);
     let auto = lowest(app).cloned();
     let mut trays = std::mem::take(&mut app.trays);
-    let animate = animations_enabled();
+    let animate = animations_enabled() && !SAVER.load(Ordering::Relaxed) && !paused();
     let mut any_charging = false;
     for e in &mut trays {
         let dev = if e.key.is_empty() { auto.clone() } else { app.readings.iter().find(|r| r.name == e.key).cloned() };
@@ -524,8 +527,9 @@ fn update_tray(app: &mut App) {
     }
     app.trays = trays;
 
-    // Pulse while something charges (and Windows' animation effects are on).
-    let pulse = any_charging && animate;
+    // Pulse while something charges and someone can see it: animation effects on,
+    // Energy saver off, not locked, display on.
+    let pulse = any_charging && animate && !SAVER.load(Ordering::Relaxed) && !paused();
     if pulse != app.pulsing {
         app.pulsing = pulse;
         unsafe {
@@ -537,6 +541,88 @@ fn update_tray(app: &mut App) {
             }
         }
     }
+}
+
+// ------------------------------------------------------------ power use ---
+
+/// The session is locked, or the display is off: nobody is looking, so polling and the
+/// charging pulse pause until it's back.
+static LOCKED: AtomicBool = AtomicBool::new(false);
+static DISPLAY_OFF: AtomicBool = AtomicBool::new(false);
+/// Windows' Energy saver (or the older battery saver) is on.
+static SAVER: AtomicBool = AtomicBool::new(false);
+
+fn paused() -> bool {
+    LOCKED.load(Ordering::Relaxed) || DISPLAY_OFF.load(Ordering::Relaxed)
+}
+
+/// Windows 11 Energy saver status (winnt.h; not in windows-sys yet). Data: 0 off,
+/// 1 standard, 2 high savings.
+const GUID_ENERGY_SAVER_STATUS: windows_sys::core::GUID = windows_sys::core::GUID::from_u128(0x550e8400_e29b_41d4_a716_446655440000);
+
+/// Asks Windows for lock/unlock, display on/off and Energy saver changes. Each power
+/// setting is also sent once right away with its current value.
+fn register_power_notifications(hwnd: HWND) {
+    use windows_sys::Win32::System::Power::RegisterPowerSettingNotification;
+    use windows_sys::Win32::System::RemoteDesktop::{NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification};
+    use windows_sys::Win32::System::SystemServices::{GUID_CONSOLE_DISPLAY_STATE, GUID_POWER_SAVING_STATUS};
+    unsafe {
+        WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION);
+        for g in [GUID_CONSOLE_DISPLAY_STATE, GUID_ENERGY_SAVER_STATUS, GUID_POWER_SAVING_STATUS] {
+            // Handles are released by Windows when the window is destroyed with the process.
+            RegisterPowerSettingNotification(hwnd as _, &g, DEVICE_NOTIFY_WINDOW_HANDLE);
+        }
+    }
+}
+
+/// Handles a `PBT_POWERSETTINGCHANGE` (`lparam`: POWERBROADCAST_SETTING).
+unsafe fn power_setting_changed(lparam: LPARAM) {
+    use windows_sys::Win32::System::Power::POWERBROADCAST_SETTING;
+    use windows_sys::Win32::System::SystemServices::{GUID_CONSOLE_DISPLAY_STATE, GUID_POWER_SAVING_STATUS};
+    let s = unsafe { &*(lparam as *const POWERBROADCAST_SETTING) };
+    if s.DataLength < 4 {
+        return;
+    }
+    let value = unsafe { std::ptr::read_unaligned(s.Data.as_ptr() as *const u32) };
+    let same = |g: &windows_sys::core::GUID| {
+        let p = &s.PowerSetting;
+        p.data1 == g.data1 && p.data2 == g.data2 && p.data3 == g.data3 && p.data4 == g.data4
+    };
+    if same(&GUID_CONSOLE_DISPLAY_STATE) {
+        DISPLAY_OFF.store(value == 0, Ordering::Relaxed); // 1 on, 2 dimmed
+    } else if same(&GUID_ENERGY_SAVER_STATUS) || same(&GUID_POWER_SAVING_STATUS) {
+        SAVER.store(value != 0, Ordering::Relaxed);
+    } else {
+        return;
+    }
+    power_state_changed();
+}
+
+/// After a lock, display or Energy saver change: refresh when coming back, and start or
+/// stop the pulse.
+fn power_state_changed() {
+    static WAS_PAUSED: AtomicBool = AtomicBool::new(false);
+    let now = paused();
+    let resumed = WAS_PAUSED.swap(now, Ordering::Relaxed) && !now;
+    if resumed {
+        request_refresh(false); // also wakes the worker from its pause
+    }
+    with_app(update_tray);
+}
+
+/// Efficiency mode (EcoQoS): Windows may run the process slower and on efficient cores.
+/// On while the flyout is closed, off while it is open so its animation stays smooth.
+fn set_efficiency_mode(on: bool) {
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentProcess, PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+        PROCESS_POWER_THROTTLING_STATE, ProcessPowerThrottling, SetProcessInformation,
+    };
+    let st = PROCESS_POWER_THROTTLING_STATE {
+        Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+        ControlMask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+        StateMask: if on { PROCESS_POWER_THROTTLING_EXECUTION_SPEED } else { 0 },
+    };
+    unsafe { SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &st as *const _ as _, size_of_val(&st) as u32) };
 }
 
 /// Advances the charging pulse: a cosine from bright to dim and back every PULSE_MS,
@@ -630,6 +716,7 @@ fn open_flyout(anchor: RECT, keyboard: bool) {
 
         // Windows 11 flyouts slide in from the taskbar side.
         let offset = if animations_enabled() { (40.0 * s) as i32 * if from_bottom { 1 } else { -1 } } else { 0 };
+        set_efficiency_mode(false);
         with_app(|a| {
             a.flyout = hwnd;
             a.acrylic = acrylic;
@@ -1332,6 +1419,7 @@ unsafe extern "system" fn flyout_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
             }
             WM_DESTROY => {
                 KillTimer(hwnd, ANIM_TIMER);
+                set_efficiency_mode(true);
                 with_app(|a| {
                     a.flyout = null_mut();
                     a.anim = None;
@@ -1575,6 +1663,19 @@ unsafe extern "system" fn app_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 }
                 return 0;
             }
+            WM_WTSSESSION_CHANGE => {
+                match wparam as u32 {
+                    WTS_SESSION_LOCK => LOCKED.store(true, Ordering::Relaxed),
+                    WTS_SESSION_UNLOCK => LOCKED.store(false, Ordering::Relaxed),
+                    _ => return 0,
+                }
+                power_state_changed();
+                return 0;
+            }
+            WM_POWERBROADCAST if wparam as u32 == PBT_POWERSETTINGCHANGE => {
+                power_setting_changed(lparam);
+                return 1;
+            }
             WM_DEVICECHANGE => {
                 // Any device arrival/removal (dongles, Bluetooth connects): re-read shortly,
                 // once things settle. Debounced via a one-shot timer.
@@ -1708,6 +1809,8 @@ fn main() {
         );
         MSG_HWND.store(hwnd as isize, Ordering::SeqCst);
         register_device_notifications(hwnd);
+        register_power_notifications(hwnd);
+        set_efficiency_mode(true);
         hwnd
     };
     let _ = ui::fonts(); // load fonts up front
@@ -1726,10 +1829,21 @@ fn main() {
             }
             let readings = Box::new(devices::poll_all(&mut providers, live));
             post(WM_APP_READINGS, 0, Box::into_raw(readings) as isize);
-            live = match refresh_rx.recv_timeout(POLL) {
-                Ok(()) => true,
-                Err(RecvTimeoutError::Timeout) => last_live.elapsed() >= LIVE_BT_EVERY,
-                Err(RecvTimeoutError::Disconnected) => return,
+            // Locked or display off: sleep until a refresh (sent when it's back).
+            // Energy saver: poll less often.
+            let saver = SAVER.load(Ordering::Relaxed);
+            let (poll, live_every) = if saver { (POLL * SAVER_SLOWDOWN, LIVE_BT_EVERY * SAVER_LIVE_SLOWDOWN) } else { (POLL, LIVE_BT_EVERY) };
+            live = if paused() {
+                match refresh_rx.recv() {
+                    Ok(()) => true,
+                    Err(_) => return,
+                }
+            } else {
+                match refresh_rx.recv_timeout(poll) {
+                    Ok(()) => true,
+                    Err(RecvTimeoutError::Timeout) => last_live.elapsed() >= live_every,
+                    Err(RecvTimeoutError::Disconnected) => return,
+                }
             };
             while refresh_rx.try_recv().is_ok() {}
         }

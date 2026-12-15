@@ -92,6 +92,10 @@ Narrator, NVDA and JAWS read every control.
 Czech, Chinese (Simplified), Spanish, French or German. To add or correct a language,
 see [Translations](DEVELOPMENT.md#translations).
 
+**Power use.** Battery Tray runs in Windows' efficiency mode, stops checking devices
+while your PC is locked or the screen is off (and checks right away when you're back),
+and checks less often when **Energy saver** is on.
+
 ## Privacy
 
 Battery Tray works offline. It connects to the internet only when you press **Check for
