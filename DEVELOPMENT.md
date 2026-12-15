@@ -61,6 +61,7 @@ Battery readers are add-ins in [`src/devices/`](src/devices):
 | --- | --- |
 | `mod.rs` | The `Provider` trait, and the list of add-ins and HID devices. |
 | `hid.rs` | Generic HID add-in: finds and opens each device in `HID_DEVICES`. |
+| `hidcall.rs` | hidapi's context, enumeration and opening by path, one call at a time (see below). |
 | `logitech.rs` | Logitech HID++ 2.0 (`hidpp20_battery`: battery features 0x1000, 0x1004, 0x1001), the G305 entry and the `Lightspeed` add-in for other LIGHTSPEED receivers; the PRO X 2 LIGHTSPEED headset's vendor protocol. |
 | `steelseries.rs` | SteelSeries Arctis status report and the Arctis Nova 7X Gen 2 entry; Aerox 3 Wireless battery command (dongle, cable, editions). |
 | `bluetooth.rs` | All paired Bluetooth devices that report a battery level. |
@@ -97,6 +98,13 @@ pub trait Provider: Send {
     fn poll(&mut self, live: bool) -> Vec<Reading>;
 }
 ```
+
+Add-ins are polled at the same time, each on its own thread. A HID add-in creates its
+`HidApi`, enumerates and opens devices only through `devices::hidcall` (`api`, `list`,
+`open`), never with `HidApi::new`, `add_devices` or `open_path` directly. hidapi keeps
+one error message for the whole process, which those calls replace: two threads doing
+it at once corrupt the heap and crash the app. A test fails if an add-in calls them
+directly. Reading and writing an open device is safe from any thread.
 
 **Finding a device's details.** Use [`tools/hid-probe`](tools/hid-probe/README.md):
 it lists HID devices and their collections (vendor and product ID, interface, usage

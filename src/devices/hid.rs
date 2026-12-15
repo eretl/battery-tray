@@ -4,7 +4,7 @@ use std::ffi::CString;
 
 use hidapi::{HidApi, HidDevice};
 
-use super::{Kind, Provider, Reading, State};
+use super::{Kind, Provider, Reading, State, hidcall};
 
 /// A battery-powered HID device: where to find it and how to ask it for its battery.
 pub struct HidSpec {
@@ -38,24 +38,21 @@ impl Hid {
     pub fn new(specs: &'static [HidSpec]) -> Self {
         // Devices are opened by cached path or a VID/PID-filtered enumeration (see `open`),
         // so skip hidapi's enumeration of every HID device.
-        HidApi::disable_device_discovery();
-        Hid { specs, api: HidApi::new().ok(), paths: vec![None; specs.len()], missing: vec![false; specs.len()] }
+        Hid { specs, api: hidcall::api(), paths: vec![None; specs.len()], missing: vec![false; specs.len()] }
     }
 
     fn open(&mut self, i: usize, live: bool) -> Option<HidDevice> {
         let spec = &self.specs[i];
         let api = self.api.as_mut()?;
-        if let Some(dev) = self.paths[i].as_ref().and_then(|p| api.open_path(p).ok()) {
+        if let Some(dev) = self.paths[i].as_ref().and_then(|p| hidcall::open(api, p)) {
             return Some(dev);
         }
         if self.missing[i] && !live {
             return None;
         }
         // Not known or gone: enumerate just this VID/PID.
-        api.reset_devices().ok()?;
-        api.add_devices(spec.vid, spec.pid).ok()?;
-        let info = api
-            .device_list()
+        let info = hidcall::list(api, spec.vid, spec.pid)?
+            .into_iter()
             .find(|d| {
                 d.vendor_id() == spec.vid
                     && d.product_id() == spec.pid
@@ -63,7 +60,7 @@ impl Hid {
                     && matches_usage(spec, d.usage_page(), d.usage())
             })?;
         let path = info.path().to_owned();
-        let dev = info.open_device(api).ok();
+        let dev = hidcall::open(api, &path);
         self.paths[i] = dev.is_some().then_some(path);
         self.missing[i] = dev.is_none();
         dev

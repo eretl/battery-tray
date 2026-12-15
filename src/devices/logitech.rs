@@ -7,7 +7,7 @@ use std::ffi::CString;
 
 use hidapi::{HidApi, HidDevice};
 
-use super::State;
+use super::{State, hidcall};
 use super::hid::HidSpec;
 use super::Kind;
 
@@ -241,9 +241,8 @@ pub struct Lightspeed {
 
 impl Lightspeed {
     pub fn new() -> Self {
-        HidApi::disable_device_discovery();
         let known = crate::load_list("ReceiverNames").iter().filter_map(|l| parse_known(l)).collect();
-        Lightspeed { api: HidApi::new().ok(), known, paths: Vec::new(), searched: None }
+        Lightspeed { api: hidcall::api(), known, paths: Vec::new(), searched: None }
     }
 
     /// Looks for receivers (all Logitech HID devices, one enumeration) at most once a
@@ -254,11 +253,9 @@ impl Lightspeed {
         }
         self.searched = Some(Instant::now());
         let Some(api) = self.api.as_mut() else { return };
-        if api.reset_devices().is_err() || api.add_devices(0x046D, 0).is_err() {
-            return;
-        }
-        self.paths = api
-            .device_list()
+        let Some(list) = hidcall::list(api, 0x046D, 0) else { return };
+        self.paths = list
+            .iter()
             .filter(|d| RECEIVERS.contains(&d.product_id()) && d.usage_page() == 0xFF00 && d.usage() == 0x02)
             .map(|d| (d.product_id(), d.path().to_owned()))
             .collect();
@@ -282,7 +279,7 @@ impl super::Provider for Lightspeed {
         let mut states: Vec<(u16, Option<State>)> = Vec::new();
         let mut learned = false;
         for (pid, path) in self.paths.clone() {
-            let Some(dev) = self.api.as_ref().and_then(|a| a.open_path(&path).ok()) else {
+            let Some(dev) = self.api.as_ref().and_then(|a| hidcall::open(a, &path)) else {
                 self.searched = None; // unplugged or changed: look again next time
                 continue;
             };

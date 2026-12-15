@@ -7,6 +7,7 @@
 
 mod bluetooth;
 mod hid;
+mod hidcall;
 #[cfg(test)]
 pub use hid::merge_by_name;
 mod logitech;

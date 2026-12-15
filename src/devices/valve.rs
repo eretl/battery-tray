@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use hidapi::{HidApi, HidDevice};
 
-use super::{Kind, Provider, Reading, State};
+use super::{Kind, Provider, Reading, State, hidcall};
 
 const VALVE: u16 = 0x28DE;
 /// Built-in controllers that are not separate devices (Steam Deck).
@@ -54,18 +54,12 @@ fn parse(buf: &[u8]) -> Option<Option<State>> {
 }
 
 fn open_channels(api: &mut HidApi) -> Vec<Channel> {
-    if api.reset_devices().is_err() || api.add_devices(VALVE, 0).is_err() {
-        return Vec::new();
-    }
-    let infos: Vec<_> = api
-        .device_list()
-        // add_devices' VID filter isn't reliable: check the vendor ourselves.
-        .filter(|d| d.vendor_id() == VALVE && d.usage_page() >= 0xFF00 && !SKIP_PIDS.contains(&d.product_id()))
-        .cloned()
-        .collect();
+    let Some(mut infos) = hidcall::list(api, VALVE, 0) else { return Vec::new() };
+    // add_devices' VID filter isn't reliable: check the vendor ourselves.
+    infos.retain(|d| d.vendor_id() == VALVE && d.usage_page() >= 0xFF00 && !SKIP_PIDS.contains(&d.product_id()));
     let mut out: Vec<Channel> = Vec::new();
     for info in infos {
-        let Ok(dev) = info.open_device(api) else { continue };
+        let Some(dev) = hidcall::open(api, info.path()) else { continue };
         let base = info.product_string().filter(|s| !s.trim().is_empty()).unwrap_or("Valve controller").trim().to_string();
         let same = out.iter().filter(|c| c.name == base || c.name.starts_with(&format!("{base} "))).count();
         let name = if same == 0 { base } else { format!("{base} {}", same + 1) };
@@ -80,7 +74,7 @@ impl Provider for Valve {
             return self.last.clone();
         }
         if self.api.is_none() {
-            self.api = HidApi::new().ok();
+            self.api = hidcall::api();
         }
         let Some(api) = self.api.as_mut() else { return Vec::new() };
         let mut channels = open_channels(api);
