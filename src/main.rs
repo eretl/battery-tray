@@ -251,7 +251,7 @@ fn read_theme() -> SysTheme {
 
 const SETTINGS_KEY: *const u16 = w!("Software\\BatteryTray");
 
-fn load_list(value: &str) -> Vec<String> {
+pub(crate) fn load_list(value: &str) -> Vec<String> {
     let value: Vec<u16> = value.encode_utf16().chain([0]).collect();
     let mut buf = [0u16; 4096];
     let mut size = (buf.len() * 2) as u32;
@@ -265,7 +265,7 @@ fn load_list(value: &str) -> Vec<String> {
     String::from_utf16_lossy(&buf[..len]).split('\n').filter(|s| !s.is_empty()).map(String::from).collect()
 }
 
-fn save_list(value: &str, names: &[String]) {
+pub(crate) fn save_list(value: &str, names: &[String]) {
     let value: Vec<u16> = value.encode_utf16().chain([0]).collect();
     let v: Vec<u16> = names.join("\n").encode_utf16().chain([0]).collect();
     unsafe {

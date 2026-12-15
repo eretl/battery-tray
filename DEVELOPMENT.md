@@ -61,13 +61,14 @@ Battery readers are add-ins in [`src/devices/`](src/devices):
 | --- | --- |
 | `mod.rs` | The `Provider` trait, and the list of add-ins and HID devices. |
 | `hid.rs` | Generic HID add-in: finds and opens each device in `HID_DEVICES`. |
-| `logitech.rs` | Logitech HID++ 2.0 (`hidpp20_battery`) and the G305 entry; the PRO X 2 LIGHTSPEED headset's vendor protocol. |
+| `logitech.rs` | Logitech HID++ 2.0 (`hidpp20_battery`: battery features 0x1000, 0x1004, 0x1001), the G305 entry and the `Lightspeed` add-in for other LIGHTSPEED receivers; the PRO X 2 LIGHTSPEED headset's vendor protocol. |
 | `steelseries.rs` | SteelSeries Arctis status report and the Arctis Nova 7X Gen 2 entry. |
 | `bluetooth.rs` | All paired Bluetooth devices that report a battery level. |
 | `valve.rs` | Experimental: Valve controllers (VID 28DE), read from their status reports. |
 
 **A HID device** (most USB dongles) only needs a `HidSpec` and a read function. For
-example, another Logitech mouse on a LIGHTSPEED receiver:
+example, a mouse with its own receiver (Logitech LIGHTSPEED receivers in `RECEIVERS`
+are already read by the `Lightspeed` add-in):
 
 ```rust
 // src/devices/logitech.rs
