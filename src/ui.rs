@@ -256,6 +256,42 @@ impl Canvas {
         self.poly(&pts, c, false);
     }
 
+    /// Part of an annulus (outer radius `ro`, inner `ri`) from 12 o'clock clockwise, `frac`
+    /// of the full circle, with round ends unless it is closed.
+    pub fn arc(&mut self, cx: f32, cy: f32, ro: f32, ri: f32, frac: f32, c: Rgba) {
+        let frac = frac.clamp(0.0, 1.0);
+        if frac <= 0.0 {
+            return;
+        }
+        let steps = ((frac * 96.0).ceil() as usize).max(2);
+        let at = |r: f32, k: usize| {
+            let a = (frac * k as f32 / steps as f32 * 360.0 - 90.0).to_radians();
+            (cx + r * a.cos(), cy + r * a.sin())
+        };
+        let mut pts: Vec<(f32, f32)> = (0..=steps).map(|k| at(ro, k)).collect();
+        pts.extend((0..=steps).rev().map(|k| at(ri, k)));
+        self.poly(&pts, c, false);
+        if frac < 1.0 {
+            let (t, rm) = (ro - ri, (ro + ri) / 2.0);
+            for k in [0, steps] {
+                let (x, y) = at(rm, k);
+                // The cap's inner half overlaps the arc; draw only beyond the ends.
+                let a = (frac * k as f32 / steps as f32 * 360.0 - 90.0).to_radians();
+                let (dx, dy) = (-a.sin(), a.cos()); // direction of travel
+                let sign = if k == 0 { -1.0 } else { 1.0 };
+                let half: Vec<(f32, f32)> = (0..=16)
+                    .map(|j| {
+                        let b = (j as f32 / 16.0 - 0.5) * std::f32::consts::PI;
+                        let (nx, ny) = (a.cos(), a.sin()); // outward normal
+                        let (u, v) = (b.cos() * t / 2.0 * sign, b.sin() * t / 2.0);
+                        (x + dx * u + nx * v, y + dy * u + ny * v)
+                    })
+                    .collect();
+                self.poly(&half, c, false);
+            }
+        }
+    }
+
     /// Antialiased rounded-rectangle stroke of thickness `t`, drawn inside the box.
     pub fn ring(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, t: f32, c: Rgba) {
         let r = r.min(w / 2.0).min(h / 2.0);
@@ -493,28 +529,61 @@ impl Canvas {
     }
 }
 
+/// How tray icons show the battery level (Settings → Tray icon).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub enum TrayStyle {
+    /// The device outline with the percentage written inside.
+    #[default]
+    Number,
+    /// The device outline inside a ring that fills up with the battery level.
+    Ring,
+}
+
 /// Tray icon in the Windows 11 style: a monochrome outline of the device in the
-/// taskbar's text colour, with the battery % inside in Segoe UI Variable. The shapes come
-/// from the device's SVG icon (`icons.rs`); low battery colours only the number (yellow
-/// ≤ 20 %, red ≤ 10 %). `name`: the device, for a device-specific icon file.
-pub fn tray_icon(n: usize, kind: Option<Kind>, name: Option<&str>, state: Option<State>, t: &Theme) -> Vec<u8> {
+/// taskbar's text colour, from the device's SVG icon (`icons.rs`), with the battery level
+/// either written inside it in Segoe UI Variable or shown as a ring around it (`style`).
+/// Low battery colours the number or the ring (yellow ≤ 20 %, red ≤ 10 %). `name`: the
+/// device, for a device-specific icon file.
+pub fn tray_icon(n: usize, kind: Option<Kind>, name: Option<&str>, state: Option<State>, style: TrayStyle, t: &Theme) -> Vec<u8> {
     let mut c = Canvas::new(n, n);
     let ink = if state.is_some() { t.text } else { t.text2 };
-    let num_col = match state {
+    let level_col = match state {
         Some(s) if !s.charging && s.level <= 20 => level_color(t, &s),
         _ => ink,
     };
     let charging = state.is_some_and(|s| s.charging);
-    let txt = state.map(|s| s.level.to_string()).unwrap_or_else(|| "–".into());
-
     let icon = crate::icons::get(kind, name);
-    for (i, cov) in icon.render(n, charging).into_iter().enumerate() {
-        if cov > 0.0 {
-            c.blend((i % n) as i32, (i / n) as i32, ink, cov);
+    let draw = |c: &mut Canvas, size: usize, off: i32| {
+        for (i, cov) in icon.render(size, charging).into_iter().enumerate() {
+            if cov > 0.0 {
+                c.blend(off + (i % size) as i32, off + (i / size) as i32, ink, cov);
+            }
         }
-    }
-    if let Some([x, y, w, h]) = icon.number_box(n, charging) {
-        c.fit_text(&txt, x, y, w, h, Some(num_col));
+    };
+
+    match style {
+        TrayStyle::Number => {
+            draw(&mut c, n, 0);
+            let txt = state.map(|s| s.level.to_string()).unwrap_or_else(|| "–".into());
+            if let Some([x, y, w, h]) = icon.number_box(n, charging) {
+                c.fit_text(&txt, x, y, w, h, Some(level_col));
+            }
+        }
+        TrayStyle::Ring => {
+            // Whole-pixel ring: 2 px at 16–20 px, 3 at 24, 4 at 32; a 1–2 px gap; the
+            // device outline (without its number) in the middle.
+            let nf = n as f32;
+            let th = (nf * 0.11).round().max(2.0);
+            let gap = (nf / 16.0).round().max(1.0);
+            let (cx, cy, ro) = (nf / 2.0, nf / 2.0, nf / 2.0);
+            let track = [ink[0], ink[1], ink[2], ink[3] * 0.3];
+            c.arc(cx, cy, ro, ro - th, 1.0, track);
+            if let Some(s) = state {
+                c.arc(cx, cy, ro, ro - th, s.level.min(100) as f32 / 100.0, level_col);
+            }
+            let inner = n.saturating_sub(2 * (th + gap) as usize).max(1);
+            draw(&mut c, inner, (n - inner) as i32 / 2);
+        }
     }
     c.to_rgba()
 }
@@ -588,7 +657,7 @@ const CHART_H: f32 = 188.0;
 /// Logical height of the settings view listing `devices` devices.
 /// `expanded`: a device's notification options are open.
 pub fn settings_height(devices: usize, expanded: bool) -> f32 {
-    HEADER_H + SUBHEAD_H + settings_list_view(devices, expanded) + 24.0 + STARTUP_H + ABOUT_H + 12.0
+    HEADER_H + SUBHEAD_H + settings_list_view(devices, expanded) + 24.0 + 2.0 * STARTUP_H + ABOUT_H + 12.0
 }
 
 /// Visible height of the settings device list: up to max_rows cards, plus room for the
@@ -624,6 +693,8 @@ pub enum Action {
     OpenSettings,
     Back,
     Startup,
+    /// Choose the tray icon style (opens a menu).
+    TrayStyle,
     /// Choose the low-battery alert level for `readings[i]` (opens a menu).
     Alerts(usize),
     /// Open or close the notification options of `readings[i]`.
@@ -671,6 +742,7 @@ pub struct FlyoutModel<'a> {
     /// Device whose notification options are open (settings).
     pub expanded: Option<usize>,
     pub startup: bool,
+    pub tray_style: TrayStyle,
     /// Indices into the returned targets (from the previous paint).
     pub hover: Option<usize>,
     pub pressed: Option<usize>,
@@ -1039,6 +1111,31 @@ fn render_settings(c: &mut Canvas, s: f32, t: &Theme, m: &FlyoutModel, tg: &mut 
     c.rect(0.0, fy, w, c.h as f32 - fy, 0.0, t.footer);
     c.rect(0.0, fy, w, s.max(1.0), 0.0, t.divider);
     let mut y = fy + 12.0 * s;
+
+    // Tray icon style: a card with a ComboBox, like a Windows Settings card.
+    let r = [x, y, cw, (STARTUP_H - 4.0) * s];
+    card(c, t, s, r, false);
+    let cy = y + r[3] / 2.0;
+    c.glyph('\u{E771}', 16.0 * s, x + 26.0 * s, cy, t.text);
+    let value = match m.tray_style {
+        TrayStyle::Number => tr.style_number,
+        TrayStyle::Ring => tr.style_ring,
+    };
+    let widest = measure(&fo.regular, 14.0 * s, tr.style_number).max(measure(&fo.regular, 14.0 * s, tr.style_ring));
+    let combo_w = widest + 12.0 * s + 8.0 * s + 12.0 * s + 10.0 * s; // pad, gap, chevron, pad
+    let right = x + cw - 16.0 * s;
+    let combo = [right - combo_w, cy - 16.0 * s, combo_w, 32.0 * s];
+    let label = ellipsize(&fo.regular, 14.0 * s, tr.tray_icon, combo[0] - x - 52.0 * s - 8.0 * s);
+    c.text(&fo.regular, 14.0 * s, x + 52.0 * s, cy + 5.0 * s, &label, t.text);
+    let (hover, press) = tg.push(combo, 4.0 * s, Action::TrayStyle);
+    c.rect(combo[0], combo[1], combo[2], combo[3], 4.0 * s, t.card_stroke);
+    let inner = [combo[0] + s, combo[1] + s, combo[2] - 2.0 * s, combo[3] - 2.0 * s];
+    c.rect(inner[0], inner[1], inner[2], inner[3], 3.0 * s, t.card);
+    subtle(c, t, inner, 3.0 * s, (hover, press));
+    c.text(&fo.regular, 14.0 * s, combo[0] + 12.0 * s, cy + 5.0 * s, value, t.text);
+    c.glyph('\u{E70D}', 12.0 * s, combo[0] + combo[2] - 16.0 * s, cy, t.text2);
+    y += STARTUP_H * s;
+
     let r = [x, y, cw, (STARTUP_H - 4.0) * s];
     let (hover, _) = tg.push(r, 8.0 * s, Action::Startup);
     card(c, t, s, r, hover);

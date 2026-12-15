@@ -27,8 +27,10 @@ pub fn run_tool(args: &[String]) -> bool {
             ];
             for n in [16usize, 20, 24, 32] {
                 for (name, k, st) in cases {
-                    let px = ui::tray_icon(n, k, None, st, &t);
-                    let _ = std::fs::write(format!("{dir}/{}_{n}_{name}.rgba", if dark { "d" } else { "l" }), px);
+                    for (style, suffix) in [(ui::TrayStyle::Number, ""), (ui::TrayStyle::Ring, "_ring")] {
+                        let px = ui::tray_icon(n, k, None, st, style, &t);
+                        let _ = std::fs::write(format!("{dir}/{}_{n}_{name}{suffix}.rgba", if dark { "d" } else { "l" }), px);
+                    }
                 }
             }
         }
@@ -71,6 +73,7 @@ pub fn run_tool(args: &[String]) -> bool {
                 full_alerts: &full_alerts,
                 expanded,
                 startup: startup_enabled(),
+                tray_style: load_tray_style(),
                 hover: None,
                 pressed: None,
                 focus: None,
@@ -96,7 +99,7 @@ pub fn run_tool(args: &[String]) -> bool {
     if args.iter().any(|a| a == "--test-toast") {
         // Developer aid: show a sample alert, report whether Windows took it, remove it
         // again unless "keep" follows.
-        let px = ui::tray_icon(64, Some(Kind::Mouse), None, Some(State { level: 9, charging: false }), &tray_theme(&read_theme()));
+        let px = ui::tray_icon(64, Some(Kind::Mouse), None, Some(State { level: 9, charging: false }), ui::TrayStyle::Number, &tray_theme(&read_theme()));
         let ok = toast::show(null_mut(), "Test device", "Test device: 9%", i18n::tr().alert_critical, (&px, 64), true);
         std::thread::sleep(Duration::from_millis(1500));
         println!("shown: {ok}, in notification centre: {:?}", toast::history_count());

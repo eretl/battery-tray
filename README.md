@@ -6,7 +6,7 @@ Windows 11 taskbar, in the same style as Windows' own icons.
 <p>
   <img src="docs/flyout.png" alt="Battery flyout listing a mouse, a headset and a game controller with their levels" width="270">
   <img src="docs/details.png" alt="Device details with the battery level, time left and a 24-hour battery graph" width="270">
-  <img src="docs/settings.png" alt="Settings page with per-device visibility and notifications, Start with Windows and updates" width="270">
+  <img src="docs/settings.png" alt="Settings page with per-device visibility and notifications, tray icon style, Start with Windows and updates" width="270">
 </p>
 
 ## Download
@@ -74,6 +74,9 @@ You can draw your own device icons as SVG files; see [icons/README.md](icons/REA
       notification snoozes it; it goes away by itself once the device is charging.
     - **When fully charged**: a notification when the device reaches 100% while
       charging, so you know when to unplug it. Off by default.
+- **Tray icon**: **Number** writes the percentage inside the device outline; **Ring**
+  draws the outline inside a ring that fills up with the battery level (yellow and red
+  when low).
 - **Start with Windows.**
 - **Updates**: shows your version. **Check for updates** looks for a newer release on
   GitHub, and **Update** installs it and restarts Battery Tray. It only checks when you

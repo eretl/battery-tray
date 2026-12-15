@@ -98,6 +98,8 @@ struct App {
     /// Low-battery alert level per device (0 = off); others use DEFAULT_ALERT.
     alert_levels: Vec<(String, u8)>,
     startup: bool,
+    /// Number inside the outline, or a ring around it (Settings → Tray icon).
+    tray_style: ui::TrayStyle,
     /// Lowest alert threshold already notified per device (reset when charging/recovered).
     alerted: std::collections::HashMap<String, u8>,
     /// "Remind me later" from a notification: when to alert the device again.
@@ -319,6 +321,47 @@ fn choose_alert_level(hwnd: HWND, i: usize) {
     });
 }
 
+fn load_tray_style() -> ui::TrayStyle {
+    match load_list("TrayStyle").first().map(String::as_str) {
+        Some("ring") => ui::TrayStyle::Ring,
+        _ => ui::TrayStyle::Number,
+    }
+}
+
+/// The tray icon style's menu labels, in menu order.
+fn tray_style_choices() -> [(ui::TrayStyle, &'static str); 2] {
+    let tr = i18n::tr();
+    [(ui::TrayStyle::Number, tr.style_number), (ui::TrayStyle::Ring, tr.style_ring)]
+}
+
+/// Opens the tray icon style menu over its combo box, stores the choice and redraws the
+/// tray icons.
+fn choose_tray_style(hwnd: HWND) {
+    let Some((current, rect, dark, theme, keyboard)) = with_app(|a| {
+        let rect = a.targets.iter().find(|t| t.action == ui::Action::TrayStyle)?.rect;
+        let (dark, t) = flyout_theme(&a.theme);
+        Some((a.tray_style, rect, dark, t, a.focus_visible))
+    })
+    .flatten() else {
+        return;
+    };
+    let choices = tray_style_choices();
+    let items: Vec<menu::Item> = choices.iter().enumerate().map(|(k, (_, l))| menu::Item::new(k as u32 + 1, l, None)).collect();
+    let selected = choices.iter().position(|(st, _)| *st == current).map(|k| k as u32 + 1);
+    let mut p = POINT { x: rect[0] as i32, y: rect[1] as i32 };
+    unsafe { ClientToScreen(hwnd, &mut p) };
+    let button = RECT { left: p.x, top: p.y, right: p.x + rect[2] as i32, bottom: p.y + rect[3] as i32 };
+    let cmd = menu::show(hwnd, menu::Place::Over(button), items, selected, dark, theme, keyboard);
+    unsafe { InvalidateRect(hwnd, null_mut(), 0) };
+    let Some(&(style, _)) = (cmd as usize).checked_sub(1).and_then(|k| choices.get(k)) else { return };
+    with_app(|a| {
+        a.tray_style = style;
+        let v = if style == ui::TrayStyle::Ring { "ring" } else { "number" };
+        save_list("TrayStyle", &[v.to_string()]);
+        update_tray(a);
+    });
+}
+
 fn toggle_name(list: &mut Vec<String>, name: &str) {
     if let Some(i) = list.iter().position(|p| p == name) {
         list.remove(i);
@@ -395,8 +438,8 @@ struct TrayEntry {
     /// "" = automatic (lowest battery); otherwise the pinned device's name.
     key: String,
     icon: tray::NotifyIcon,
-    /// What the icon shows (kind, device, state, theme, size): redrawn only when it changes.
-    drawn: Option<(Option<Kind>, Option<String>, Option<State>, SysTheme, i32)>,
+    /// What the icon shows (kind, device, state, style, theme, size): redrawn only when it changes.
+    drawn: Option<(Option<Kind>, Option<String>, Option<State>, ui::TrayStyle, SysTheme, i32)>,
 }
 
 fn clamp_tip(mut tip: String) -> String {
@@ -439,8 +482,8 @@ fn update_tray(app: &mut App) {
         let dev = if e.key.is_empty() { auto.clone() } else { app.readings.iter().find(|r| r.name == e.key).cloned() };
         let (kind, state) = (dev.as_ref().map(|r| r.kind), dev.as_ref().and_then(|r| r.state));
         let name = dev.as_ref().map(|r| r.name.clone());
-        let key = (kind, name, state, app.theme, size);
-        let pixels = (e.drawn.as_ref() != Some(&key)).then(|| ui::tray_icon(size as usize, kind, key.1.as_deref(), state, &t));
+        let key = (kind, name, state, app.tray_style, app.theme, size);
+        let pixels = (e.drawn.as_ref() != Some(&key)).then(|| ui::tray_icon(size as usize, kind, key.1.as_deref(), state, app.tray_style, &t));
         e.drawn = Some(key);
 
         let tip = if !app.have_readings {
@@ -652,6 +695,7 @@ fn paint_flyout(hwnd: HWND) {
                 full_alerts: &a.full_alerts,
                 expanded: a.expanded,
                 startup: a.startup,
+                tray_style: a.tray_style,
                 hover: a.hover,
                 pressed: a.pressed,
                 focus: if a.focus_visible { a.focus } else { None },
@@ -756,6 +800,7 @@ fn perform(hwnd: HWND, action: ui::Action) {
             relayout = true;
         }
         Alerts(i) => choose_alert_level(hwnd, i),
+        TrayStyle => choose_tray_style(hwnd),
         Expand(i) => {
             with_app(|a| {
                 a.expanded = if a.expanded == Some(i) { None } else { Some(i) };
@@ -954,6 +999,13 @@ fn build_flyout_a11y_model(_hwnd: HWND) -> Option<a11y::Model> {
                         it.state |= STATE_HASPOPUP;
                         it.action = Some("Open");
                         it.value = Some(if level == 0 { tr.off.to_string() } else { format!("{level}%") });
+                    }
+                    TrayStyle => {
+                        it.name = tr.tray_icon.to_string();
+                        it.role = ROLE_COMBOBOX;
+                        it.state |= STATE_HASPOPUP;
+                        it.action = Some("Open");
+                        it.value = tray_style_choices().iter().find(|(st, _)| *st == a.tray_style).map(|(_, l)| l.to_string());
                     }
                     Show(i) => {
                         it.name = format!("{}: {}", name_of(i), tr.show);
@@ -1326,9 +1378,9 @@ fn check_alerts(a: &mut App) {
             Alert::Full => tr.alert_full,
         };
         let title = format!("{}: {}%", r.name, st.level);
-        let big = ui::tray_icon(64, Some(r.kind), Some(&r.name), Some(st), &toast_theme);
+        let big = ui::tray_icon(64, Some(r.kind), Some(&r.name), Some(st), a.tray_style, &toast_theme);
         if !toast::show(a.hwnd, &r.name, &title, body, (&big, 64), kind != Alert::Full) {
-            let px = ui::tray_icon(size as usize, Some(r.kind), Some(&r.name), Some(st), &t);
+            let px = ui::tray_icon(size as usize, Some(r.kind), Some(&r.name), Some(st), a.tray_style, &t);
             icon.icon.balloon(&title, body, Some((&px, size)));
         }
     }
@@ -1649,6 +1701,7 @@ fn main() {
             hidden: load_list("Hidden"),
             alert_levels: load_alert_levels(),
             startup: startup_enabled(),
+            tray_style: load_tray_style(),
             alerted: Default::default(),
             remind: Default::default(),
             full_alerts: load_list("FullAlerts"),
