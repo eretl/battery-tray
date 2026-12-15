@@ -337,6 +337,11 @@ fn details_week_and_day_views() {
                 let (scale, dark) = [(1.0, true), (1.5, false), (2.0, true), (1.25, false)][k];
                 cases.push(Case { span, scale, dark, pointer: Some(pointer), ..base(lang, View::Details(0), devices(1)) });
             }
+            // Over a disconnected stretch (after 7:30 today): "Not connected", the
+            // longest label.
+            for (scale, dark) in [(1.0, false), (2.0, true)] {
+                cases.push(Case { span, scale, dark, pointer: Some((7.8 / 24.0, 0.5)), ..base(lang, View::Details(3), devices(1)) });
+            }
         }
     }
     run_cases(cases);
@@ -396,6 +401,15 @@ fn hovering_the_chart_shows_the_time_and_level() {
     assert!(added(ui::Span::Day(0), Some((0.9, 0.5))).is_empty(), "past now: nothing to show");
     let morning = added(ui::Span::Day(0), Some((0.25, 0.5)));
     assert!(morning.len() == 2 && morning[0] == "6:00", "this morning: {morning:?}");
+    // A disconnected device after its last sample (7:30; now is 8:00): greyed out.
+    let offline = |pointer| {
+        render(&Case { span: ui::Span::Day(0), pointer, ..base("en", View::Details(3), devices(1)) }).shown.runs.iter().map(|t| t.text.clone()).collect::<Vec<_>>()
+    };
+    // "Not connected" is also the summary's status: count the label's.
+    let nc = |pointer| offline(pointer).iter().filter(|t| *t == i18n::tr().not_connected).count();
+    let plain = nc(None);
+    assert_eq!(nc(Some((7.8 / 24.0, 0.5))), plain + 1, "after 7:30: {:?}", offline(Some((7.8 / 24.0, 0.5))));
+    assert_eq!(nc(Some((6.0 / 24.0, 0.5))), plain, "connected at 6:00");
 }
 
 #[test]

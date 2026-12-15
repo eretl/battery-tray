@@ -1655,6 +1655,40 @@ pub fn chart_runs(history: &[crate::history::Sample], now: Option<crate::history
         .collect()
 }
 
+/// The stretches of the window `t0..=t1` when the device was disconnected, as straight
+/// lines from its level before to its level after: between samples more than `GAP` apart,
+/// and from its last sample to `now_t` when it is disconnected (to its current level when
+/// it came back after a gap). Cut at the window's edges like `chart_runs`.
+pub fn chart_gaps(history: &[crate::history::Sample], now: Option<crate::history::Sample>, now_t: u64, t0: u64, t1: u64) -> Vec<[ChartPoint; 2]> {
+    use crate::history::{GAP, Sample};
+    let point = |p: &Sample| ChartPoint { t: p.t, level: p.level as f32, charging: false, cut: false };
+    let mut gaps: Vec<[ChartPoint; 2]> = Vec::new();
+    let from = history.partition_point(|p| p.t < t0).saturating_sub(1);
+    let to = (history.partition_point(|p| p.t <= t1) + 1).min(history.len());
+    for w in history[from..to].windows(2) {
+        if w[1].t.saturating_sub(w[0].t) > GAP {
+            gaps.push([point(&w[0]), point(&w[1])]);
+        }
+    }
+    if let (Some(last), true) = (history.last(), to == history.len()) {
+        match now {
+            Some(n) if n.t > last.t + GAP => gaps.push([point(last), point(&n)]),
+            None if now_t > last.t => gaps.push([point(last), ChartPoint { t: now_t, ..point(last) }]),
+            _ => {}
+        }
+    }
+    gaps.into_iter()
+        .filter(|[a, b]| a.t < t1 && b.t > t0)
+        .map(|[a, b]| {
+            let at = |tm: u64| {
+                let k = (tm - a.t) as f32 / (b.t - a.t).max(1) as f32;
+                ChartPoint { t: tm, level: a.level + (b.level - a.level) * k, charging: false, cut: true }
+            };
+            [if a.t < t0 { at(t0) } else { a }, if b.t > t1 { at(t1) } else { b }]
+        })
+        .collect()
+}
+
 /// Thick polyline as quads with round joints.
 fn polyline(c: &mut Canvas, pts: &[(f32, f32)], width: f32, col: Rgba) {
     let r = width / 2.0;
@@ -1834,11 +1868,19 @@ fn render_details(c: &mut Canvas, s: f32, t: &Theme, m: &FlyoutModel, i: usize, 
 
     let now_state = r.state.map(|st| crate::history::Sample { t: m.now, level: st.level, charging: st.charging });
     let runs = chart_runs(m.history, now_state, t0, t1);
+    let gaps = chart_gaps(m.history, now_state, m.now, t0, t1);
     let pos = |p: &ChartPoint| (xat(p.t), gy1 - (gy1 - gy0) * p.level / 100.0);
-    if runs.is_empty() {
+    if runs.is_empty() && gaps.is_empty() {
         let msg = ellipsize(&fo.regular, 12.0 * s, tr.no_history, gx1 - gx0 - 16.0 * s);
         let mw = measure(&fo.regular, 12.0 * s, &msg);
         c.text(&fo.regular, 12.0 * s, (gx0 + gx1 - mw) / 2.0, (gy0 + gy1) / 2.0 + 4.0 * s, &msg, t.text2);
+    }
+    // Disconnected: greyed out, under the coloured lines.
+    let grey_fill = [t.text3[0], t.text3[1], t.text3[2], 0.12];
+    for [a, b] in &gaps {
+        let (pa, pb) = (pos(a), pos(b));
+        c.poly(&[pa, pb, (pb.0, gy1), (pa.0, gy1)], grey_fill, false);
+        polyline(c, &[pa, pb], 1.5 * s, t.text3);
     }
     let fill = [t.accent[0], t.accent[1], t.accent[2], 0.22];
     // A week can hold thousands of samples: at most one point per physical pixel column.
@@ -1890,19 +1932,25 @@ fn render_details(c: &mut Canvas, s: f32, t: &Theme, m: &FlyoutModel, i: usize, 
             let clock = format!("{}:{:02}", secs / 3600, secs / 60 % 60);
             let time = if span == Span::Week { format!("{} {clock}", day.short) } else { clock };
             let value = chart_value(&runs, tm);
+            // In a disconnected stretch: the grey line's height, and "Not connected".
+            let off = value.is_none().then(|| gap_value(&gaps, tm)).flatten();
             let mx = xat(tm).round();
             c.rect(mx, gy0, s.max(1.0), gy1 - gy0, 0.0, t.text3);
             let bg = over(over(t.card, t.card_stroke), t.fallback_bg);
-            let dot_y = value.map(|(level, _)| gy1 - (gy1 - gy0) * level / 100.0);
+            let dot_y = value.map(|(level, _)| level).or(off).map(|level| gy1 - (gy1 - gy0) * level / 100.0);
             if let Some(dy) = dot_y {
                 c.rect(mx - 5.0 * s, dy - 5.0 * s, 10.0 * s, 10.0 * s, 5.0 * s, bg);
-                c.rect(mx - 3.5 * s, dy - 3.5 * s, 7.0 * s, 7.0 * s, 3.5 * s, t.accent);
+                c.rect(mx - 3.5 * s, dy - 3.5 * s, 7.0 * s, 7.0 * s, 3.5 * s, if off.is_some() { t.text3 } else { t.accent });
             }
             let pct = value.map(|(level, _)| format!("{}%", level.round() as u8));
             let charging = value.is_some_and(|(_, ch)| ch);
             let pad = 8.0 * s;
             let tw = measure(&fo.regular, 12.0 * s, &time);
-            let pw = pct.as_deref().map_or(0.0, |p| measure(&fo.semibold, 12.0 * s, p) + 8.0 * s);
+            let pw = match (&pct, off) {
+                (Some(p), _) => measure(&fo.semibold, 12.0 * s, p) + 8.0 * s,
+                (None, Some(_)) => measure(&fo.regular, 12.0 * s, tr.not_connected) + 8.0 * s,
+                _ => 0.0,
+            };
             let bw_ = if charging { 10.0 * s } else { 0.0 };
             let (bw, bh) = (tw + pw + bw_ + 2.0 * pad, 24.0 * s);
             let bx = (mx - bw / 2.0).clamp(gx0, (gx1 - bw).max(gx0));
@@ -1924,10 +1972,18 @@ fn render_details(c: &mut Canvas, s: f32, t: &Theme, m: &FlyoutModel, i: usize, 
             }
             if let Some(p) = &pct {
                 c.text(&fo.semibold, 12.0 * s, tx, base, p, t.text);
+            } else if off.is_some() {
+                c.text(&fo.regular, 12.0 * s, tx, base, tr.not_connected, t.text);
             }
         }
     }
     (0.0, [0.0, 0.0])
+}
+
+/// The height of the grey line at `tm` in a disconnected stretch (`chart_gaps`).
+pub fn gap_value(gaps: &[[ChartPoint; 2]], tm: u64) -> Option<f32> {
+    let [a, b] = gaps.iter().find(|[a, b]| a.t <= tm && tm <= b.t)?;
+    Some(a.level + (b.level - a.level) * (tm - a.t) as f32 / (b.t - a.t).max(1) as f32)
 }
 
 /// The level (and whether charging) the chart's line shows at `tm`, interpolated between
@@ -1968,6 +2024,39 @@ mod chart_tests {
             assert_eq!(chart_value(&runs, none), None, "{none}: no line there");
         }
         assert_eq!(chart_value(&[], 100), None);
+    }
+
+    #[test]
+    fn disconnected_stretches_are_found_and_cut() {
+        use super::{chart_gaps, gap_value};
+        let far = GAP + 1;
+        let h = [smp(0, 80), smp(600, 79), smp(600 + far, 60), smp(1200 + far, 59)];
+        let span = |g: &[[ChartPoint; 2]]| g.iter().map(|[a, b]| (a.t, a.level, b.t, b.level)).collect::<Vec<_>>();
+        let connected = Some(Sample { t: 1300 + far, level: 58, charging: false });
+        // Between samples too far apart; none while connected since.
+        assert_eq!(span(&chart_gaps(&h, connected, 1300 + far, 0, 10_000)), vec![(600, 79.0, 600 + far, 60.0)]);
+        // Disconnected now: on to now at its last level.
+        let now = 5000 + far;
+        assert_eq!(span(&chart_gaps(&h, None, now, 0, 10_000)), vec![(600, 79.0, 600 + far, 60.0), (1200 + far, 59.0, now, 59.0)]);
+        // Back after a gap: up to its current level.
+        let back = Sample { t: 1200 + 2 * far, level: 90, charging: true };
+        assert_eq!(span(&chart_gaps(&h, Some(back), back.t, 0, 100_000)).last(), Some(&(1200 + far, 59.0, back.t, 90.0)));
+        // Cut at the window's edges, the level there interpolated.
+        let mid = 600 + far / 2;
+        let cut = chart_gaps(&h, connected, 0, mid, 10_000);
+        assert_eq!(cut[0][0].t, mid);
+        assert!((cut[0][0].level - 69.5).abs() < 0.01, "{}", cut[0][0].level);
+        assert!(chart_gaps(&h, connected, 0, 0, 500).is_empty(), "a window with no gap");
+        // A past day isn't greyed on to now.
+        assert_eq!(chart_gaps(&h, None, now, 0, 700).len(), 1);
+        assert_eq!(chart_gaps(&h, None, now, 0, 700)[0][1].t, 700);
+        assert!(chart_gaps(&[], None, now, 0, 10_000).is_empty(), "no history");
+        // The grey line's height.
+        let g = chart_gaps(&h, None, now, 0, 10_000);
+        assert_eq!(gap_value(&g, 600), Some(79.0));
+        assert_eq!(gap_value(&g, 1500), Some(79.0 - 19.0 * 900.0 / far as f32));
+        assert_eq!(gap_value(&g, now - 1), Some(59.0));
+        assert_eq!(gap_value(&g, 300), None, "connected then");
     }
 
     #[test]
