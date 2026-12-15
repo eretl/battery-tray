@@ -3,7 +3,7 @@
 //! Each add-in is a [`Provider`] that returns readings for the devices it knows about.
 //! HID devices only need a [`hid::HidSpec`] (USB IDs plus a `read` function) added to
 //! [`HID_DEVICES`]; anything else (another protocol, a varying list of devices) implements
-//! [`Provider`] and is added to [`providers`]. See README → "Adding a device".
+//! [`Provider`] and is added to [`providers`]. See DEVELOPMENT.md → "Adding a device".
 
 mod bluetooth;
 mod hid;

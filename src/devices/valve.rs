@@ -4,8 +4,8 @@
 //! documents for the original Steam Controller: 64-byte vendor reports starting
 //! `01 00 <type>`, where type 0x04 ("status") carries the battery percentage at byte 14
 //! and type 0x03 ("wireless") says whether the controller is connected (byte 4: 1 = off,
-//! 2 = on). Newer Valve controllers may use another layout: run `--probe-valve` to record
-//! what the device sends. Controllers paired over Bluetooth LE with a battery service are
+//! 2 = on). Newer Valve controllers may use another layout: run `tools/hid-probe 28DE` to
+//! record what the device sends. Controllers paired over Bluetooth LE with a battery service are
 //! already covered by the Bluetooth add-in.
 
 use std::time::{Duration, Instant};

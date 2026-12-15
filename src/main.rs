@@ -2,7 +2,7 @@
 //! devices (Xbox controller, …).
 //!
 //! Tray: one Windows 11-style icon per pinned, connected device (or one showing the
-//! lowest battery). Left-click: WinUI-style flyout. Right-click: Refresh / Quit.
+//! lowest battery). Left-click: WinUI-style flyout. Right-click: Refresh / Settings / Quit.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 /// Debug logging to stderr, only in `dev` builds and with BATTERY_TRAY_DEBUG set.
