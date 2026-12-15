@@ -83,10 +83,8 @@ fn ensure_shortcut() {
         Ok(()) => {
             let _ = std::fs::write(programs.join(format!("{name}.portable")), here);
         }
-        Err(e) => {
-            if std::env::var_os("BATTERY_TRAY_DEBUG").is_some() {
-                eprintln!("shortcut failed: {e:?}");
-            }
+        Err(_e) => {
+            debug_log!("shortcut failed: {_e:?}");
         }
     }
 }
@@ -182,9 +180,7 @@ pub fn show(hwnd: HWND, device: &str, title: &str, body: &str, icon: (&[u8], usi
                 .and_then(|a| a.Arguments().ok())
                 .map_or(String::new(), |s| s.to_string_lossy());
             let action = if what == "snooze" { SNOOZE } else { OPEN };
-            if std::env::var_os("BATTERY_TRAY_DEBUG").is_some() {
-                eprintln!("toast activated: {what:?}");
-            }
+            debug_log!("toast activated: {what:?}");
             let lparam = Box::into_raw(Box::new(name.clone())) as isize;
             unsafe { PostMessageW(hwnd as HWND, WM_APP_TOAST, action, lparam) };
             Ok(())
@@ -197,10 +193,8 @@ pub fn show(hwnd: HWND, device: &str, title: &str, body: &str, icon: (&[u8], usi
             SHOWN.with(|s| s.borrow_mut().insert(device_owned, toast));
             true
         }
-        Err(e) => {
-            if std::env::var_os("BATTERY_TRAY_DEBUG").is_some() {
-                eprintln!("toast failed: {e:?}");
-            }
+        Err(_e) => {
+            debug_log!("toast failed: {_e:?}");
             false
         }
     }
@@ -216,7 +210,8 @@ pub fn remove(device: &str) {
     }
 }
 
-/// Number of this app's toasts in the notification centre (for tests and diagnostics).
+/// Number of this app's toasts in the notification centre (`--test-toast`).
+#[cfg(feature = "dev")]
 pub fn history_count() -> Option<u32> {
     ToastNotificationManager::History().ok()?.GetHistoryWithId(&HSTRING::from(AUMID)).ok()?.Size().ok()
 }

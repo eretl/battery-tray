@@ -27,6 +27,12 @@ jobs:
       - name: Test
         run: cargo test --release --locked
 
+      - name: Check dev build
+        run: cargo check --release --locked --features dev
+
+      - name: Build hid-probe
+        run: cargo build --release --locked --manifest-path tools/hid-probe/Cargo.toml
+
       - name: Version
         id: version
         shell: pwsh
@@ -46,6 +52,7 @@ jobs:
           Compress-Archive -Path "$dir/*" -DestinationPath "$dir.zip" -Force
           # The bare exe is what a portable copy's updater downloads.
           Copy-Item target/release/battery-tray.exe dist/BatteryTray.exe
+          Copy-Item tools/hid-probe/target/release/hid-probe.exe dist/hid-probe.exe
 
       - name: Install Inno Setup
         shell: pwsh
@@ -66,6 +73,11 @@ jobs:
           path: |
             dist/*-portable.zip
             dist/BatteryTray.exe
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hid-probe
+          path: dist/hid-probe.exe
 
       - uses: actions/upload-artifact@v4
         with:
@@ -91,4 +103,5 @@ jobs:
             dist/*-portable.zip
             dist/*-setup.exe
             dist/BatteryTray.exe
+            dist/hid-probe.exe
           generate_release_notes: true

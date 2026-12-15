@@ -150,10 +150,8 @@ impl NotifyIcon {
                 }
                 None => NIIF_WARNING,
             };
-            let ok = Shell_NotifyIconW(NIM_MODIFY, &d);
-            if std::env::var_os("BATTERY_TRAY_DEBUG").is_some() {
-                eprintln!("balloon uid={} ok={ok} err={}", self.uid, GetLastError());
-            }
+            let _ok = Shell_NotifyIconW(NIM_MODIFY, &d);
+            debug_log!("balloon uid={} ok={_ok} err={}", self.uid, GetLastError());
             if let Some(h) = big {
                 DestroyIcon(h);
             }

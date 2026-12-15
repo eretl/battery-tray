@@ -11,7 +11,6 @@ mod logitech;
 mod steelseries;
 mod valve;
 
-pub use valve::{probe as probe_valve, probe_vendor};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct State {

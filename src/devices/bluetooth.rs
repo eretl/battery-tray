@@ -212,9 +212,7 @@ fn read_bluetooth(live: &HashMap<u32, u8>) -> Vec<Reading> {
                 .unwrap_or_else(|| "Bluetooth device".into());
             // Prefer the live GATT value; fall back to Windows' cached property.
             let level = live.get(&data.dev_inst).copied().unwrap_or(battery.min(100));
-            if std::env::var_os("BATTERY_TRAY_DEBUG").is_some() {
-                eprintln!("bt devinst={} cached={battery} live={:?}", data.dev_inst, live.get(&data.dev_inst));
-            }
+            debug_log!("bt devinst={} cached={battery} live={:?}", data.dev_inst, live.get(&data.dev_inst));
             out.push(Reading {
                 kind: Kind::from_name(&name),
                 name,

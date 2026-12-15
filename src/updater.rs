@@ -156,8 +156,11 @@ fn fetch(url: &str, limit: usize) -> Result<Vec<u8>, u32> {
 
 /// Looks up the latest release (blocking; run it off the UI thread).
 pub fn check() -> Status {
-    // BATTERY_TRAY_UPDATE_REPO ("owner/name") checks another repository, e.g. a fork.
+    // In dev builds BATTERY_TRAY_UPDATE_REPO ("owner/name") checks another repository.
+    #[cfg(feature = "dev")]
     let repo = std::env::var("BATTERY_TRAY_UPDATE_REPO").unwrap_or_else(|_| repo().to_string());
+    #[cfg(not(feature = "dev"))]
+    let repo = repo();
     let url = format!("https://api.github.com/repos/{repo}/releases/latest");
     match fetch(&url, 1 << 20) {
         Ok(body) => match parse_release(&String::from_utf8_lossy(&body)) {

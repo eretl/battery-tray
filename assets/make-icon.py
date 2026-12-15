@@ -1,6 +1,6 @@
 """Builds assets/app.ico from the app's own icon renderer.
 
-    cargo run --release -- --render-app-icon target/icon
+    cargo run --release --features dev -- --render-app-icon target/icon
     python assets/make-icon.py target/icon
 """
 import sys

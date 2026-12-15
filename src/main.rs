@@ -5,7 +5,19 @@
 //! lowest battery). Left-click: WinUI-style flyout. Right-click: Refresh / Quit.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+/// Debug logging to stderr, only in `dev` builds and with BATTERY_TRAY_DEBUG set.
+macro_rules! debug_log {
+    ($($t:tt)*) => {
+        #[cfg(feature = "dev")]
+        if std::env::var_os("BATTERY_TRAY_DEBUG").is_some() {
+            eprintln!($($t)*);
+        }
+    };
+}
+
 mod a11y;
+#[cfg(feature = "dev")]
+mod dev;
 mod devices;
 mod history;
 mod toast;
@@ -61,7 +73,6 @@ const CMD_SETTINGS: u32 = 3;
 
 static MSG_HWND: AtomicIsize = AtomicIsize::new(0);
 /// `--test-alert`: pretend the first device is at 9 % in the first readings.
-static TEST_ALERT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn post(msg: u32, wparam: usize, lparam: isize) {
     let h = MSG_HWND.load(Ordering::SeqCst) as HWND;
@@ -1402,12 +1413,10 @@ unsafe extern "system" fn app_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 return 0;
             }
             WM_APP_READINGS => {
+                #[cfg_attr(not(feature = "dev"), allow(unused_mut))]
                 let mut readings = *Box::from_raw(lparam as *mut Vec<Reading>);
-                if TEST_ALERT.swap(false, Ordering::SeqCst) {
-                    if let Some(r) = readings.first_mut() {
-                        r.state = Some(State { level: 9, charging: false });
-                    }
-                }
+                #[cfg(feature = "dev")]
+                dev::fake_low_battery(&mut readings);
                 let first = with_app(|a| !a.have_readings).unwrap_or(false);
                 let flyout = with_app(|a| {
                     a.readings = readings;
@@ -1541,138 +1550,11 @@ fn register_device_notifications(hwnd: HWND) {
 fn main() {
     a11y::init_thread();
     toast::register();
-    // Developer aid: dump tray icons as raw RGBA files into the given folder.
     let args: Vec<String> = std::env::args().collect();
-    if let Some(i) = args.iter().position(|a| a == "--render-test") {
-        let dir = args.get(i + 1).cloned().unwrap_or_else(|| ".".into());
-        let th = read_theme();
-        for dark in [true, false] {
-            let t = tray_theme(&SysTheme { taskbar_dark: dark, ..th });
-            let cases = [
-                ("mouse90", Some(Kind::Mouse), Some(State { level: 90, charging: false })),
-                ("head43c", Some(Kind::Headset), Some(State { level: 43, charging: true })),
-                ("pad100c", Some(Kind::Gamepad), Some(State { level: 100, charging: true })),
-                ("pad15", Some(Kind::Gamepad), Some(State { level: 15, charging: false })),
-                ("mouse7", Some(Kind::Mouse), Some(State { level: 7, charging: false })),
-                ("none", None, None),
-                ("kbd64", Some(Kind::Keyboard), Some(State { level: 64, charging: false })),
-                ("bt80", Some(Kind::Bluetooth), Some(State { level: 80, charging: false })),
-                ("mouse55c", Some(Kind::Mouse), Some(State { level: 55, charging: true })),
-            ];
-            for n in [16usize, 20, 24, 32] {
-                for (name, k, st) in cases {
-                    let px = ui::tray_icon(n, k, st, &t);
-                    let _ = std::fs::write(format!("{dir}/{}_{n}_{name}.rgba", if dark { "d" } else { "l" }), px);
-                }
-            }
-        }
+    #[cfg(feature = "dev")]
+    if dev::run_tool(&args) {
         return;
     }
-    // Developer aid: draw the flyout views (no window, no acrylic) as raw BGRA files
-    // "<view>_<w>x<h>.bgra" with real readings; used for screenshots and layout checks.
-    if let Some(i) = args.iter().position(|a| a == "--render-flyout") {
-        let dir = args.get(i + 1).cloned().unwrap_or_else(|| ".".into());
-        let scale: f32 = args.get(i + 2).and_then(|v| v.parse().ok()).unwrap_or(1.0);
-        let readings = devices::poll_all(&mut devices::providers(), true);
-        let hist = history::History::load();
-        let estimates: Vec<Option<String>> =
-            readings.iter().map(|r| r.state.and_then(|_| history::estimate_text(&hist, &r.name))).collect();
-        let (_, t) = flyout_theme(&read_theme());
-        let pinned = load_list("Pinned");
-        let hidden = load_list("Hidden");
-        let alerts = load_alert_levels();
-        let full_alerts = load_list("FullAlerts");
-        let status = format!("{}\n{}", i18n::tr().updated.replace("{}", &now_hhmm()), i18n::tr().pin_hint);
-        let visible = readings.iter().filter(|r| !hidden.contains(&r.name)).count();
-        let views = [
-            ("main", ui::View::Main, ui::main_height(visible), updater::Status::Idle, None),
-            ("settings", ui::View::Settings, ui::settings_height(readings.len(), false), updater::Status::UpToDate, None),
-            ("settings-open", ui::View::Settings, ui::settings_height(readings.len(), true), updater::Status::UpToDate, Some(0)),
-            ("details", ui::View::Details(0), ui::details_height(), updater::Status::Idle, None),
-        ];
-        for (name, view, h, update, expanded) in views {
-            let (w, h) = ((ui::FLYOUT_W * scale).round() as usize, (h * scale).round() as usize);
-            let mut c = ui::Canvas::new(w, h);
-            let samples = readings.first().map_or(&[][..], |r| hist.samples(&r.name));
-            let model = ui::FlyoutModel {
-                view,
-                readings: &readings,
-                status: &status,
-                pinned: &pinned,
-                hidden: &hidden,
-                alert_levels: &alerts,
-                default_alert: DEFAULT_ALERT,
-                full_alerts: &full_alerts,
-                expanded,
-                startup: startup_enabled(),
-                hover: None,
-                pressed: None,
-                focus: None,
-                scroll: 0.0,
-                estimates: &estimates,
-                history: if matches!(view, ui::View::Details(_)) { samples } else { &[] },
-                now: history::now(),
-                update: &update,
-            };
-            ui::render_flyout(&mut c, scale, &t, false, &model);
-            let _ = std::fs::write(format!("{dir}/{name}_{w}x{h}.bgra"), c.to_bgra_premul());
-        }
-        return;
-    }
-    // Developer aid: write the app icon as raw RGBA files (see assets/make-icon.py).
-    if let Some(i) = args.iter().position(|a| a == "--render-app-icon") {
-        let dir = args.get(i + 1).cloned().unwrap_or_else(|| ".".into());
-        for n in [16usize, 20, 24, 32, 40, 48, 64, 256] {
-            let _ = std::fs::write(format!("{dir}/app_{n}.rgba"), ui::app_icon(n));
-        }
-        return;
-    }
-    if args.iter().any(|a| a == "--test-toast") {
-        // Developer aid: show a sample alert, report whether Windows took it, remove it
-        // again unless "keep" follows.
-        a11y::init_thread();
-        toast::register();
-        let px = ui::tray_icon(64, Some(Kind::Mouse), Some(State { level: 9, charging: false }), &tray_theme(&read_theme()));
-        let ok = toast::show(null_mut(), "Test device", "Test device: 9%", i18n::tr().alert_critical, (&px, 64), true);
-        std::thread::sleep(Duration::from_millis(1500));
-        println!("shown: {ok}, in notification centre: {:?}", toast::history_count());
-        if args.iter().any(|a| a == "keep") {
-            std::thread::sleep(Duration::from_secs(10));
-            println!("still in notification centre after 10 s: {:?}", toast::history_count());
-        } else {
-            toast::remove("Test device");
-            std::thread::sleep(Duration::from_millis(500));
-            println!("after remove: {:?}", toast::history_count());
-        }
-        return;
-    }
-    if args.iter().any(|a| a == "--check-update") {
-        println!("Current version {}: {:?}", updater::CURRENT, updater::check());
-        return;
-    }
-    let probe_vid = args.iter().position(|a| a == "--probe-hid").and_then(|i| args.get(i + 1)).and_then(|v| u16::from_str_radix(v, 16).ok());
-    if args.iter().any(|a| a == "--probe-valve") || probe_vid.is_some() {
-        let report = match probe_vid {
-            Some(vid) => devices::probe_vendor(vid),
-            None => devices::probe_valve(),
-        };
-        let name = if probe_vid.is_some() { "hid-probe.txt" } else { "valve-probe.txt" };
-        let path = std::env::current_dir().unwrap_or_default().join(name);
-        let _ = std::fs::write(&path, &report);
-        println!("{report}\nSaved to {}", path.display());
-        return;
-    }
-    if args.iter().any(|a| a == "--print") {
-        for r in devices::poll_all(&mut devices::providers(), true) {
-            println!("{}", describe(&r));
-        }
-        return;
-    }
-    let test_flyout = args.iter().any(|a| a == "--flyout");
-    let test_keyboard = args.iter().any(|a| a == "--keyboard");
-    let test_settings = args.iter().any(|a| a == "--settings");
-    let test_menu = args.iter().any(|a| a == "--tray-menu");
-    let test_alert = args.iter().any(|a| a == "--test-alert");
     // Keep the autostart entry pointing at this exe if it was moved.
     if startup_enabled() {
         set_startup(true);
@@ -1788,26 +1670,8 @@ fn main() {
     });
     with_app(update_tray);
 
-    TEST_ALERT.store(test_alert, Ordering::SeqCst);
-    if test_menu {
-        // As if the tray icon was right-clicked near the bottom-right corner.
-        let (x, y) = unsafe { (GetSystemMetrics(SM_CXSCREEN) - 220, GetSystemMetrics(SM_CYSCREEN) - 40) };
-        let lp = (WM_CONTEXTMENU as isize) | (1 << 16);
-        unsafe { PostMessageW(hwnd, WM_APP_TRAY, (x as usize) | ((y as usize) << 16), lp) };
-    }
-    if test_flyout || test_keyboard || test_settings {
-        // Anchor above the bottom-right corner of the primary work area.
-        unsafe {
-            let mut wa: RECT = std::mem::zeroed();
-            SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut wa as *mut RECT as _, 0);
-            open_flyout(RECT { left: wa.right - 200, top: wa.bottom + 4, right: wa.right - 180, bottom: wa.bottom + 24 }, test_keyboard);
-            if test_settings {
-                if let Some(f) = with_app(|a| a.flyout) {
-                    perform(f, ui::Action::OpenSettings);
-                }
-            }
-        }
-    }
+    #[cfg(feature = "dev")]
+    dev::after_start(hwnd, &args);
 
     unsafe {
         let mut msg: MSG = std::mem::zeroed();

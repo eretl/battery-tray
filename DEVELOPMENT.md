@@ -41,6 +41,8 @@ iscc /DAppVersion=1.0.0 installer\BatteryTray.iss
 | `lang/` | Translations. |
 | `installer/` | Inno Setup script. |
 | `assets/` | App icon and the script that builds it. |
+| `tools/hid-probe/` | Separate tool for finding out how a device reports its battery. |
+| `src/dev.rs` | Developer options, only in `--features dev` builds. |
 
 ## Adding a device
 
@@ -86,19 +88,18 @@ pub trait Provider: Send {
 }
 ```
 
-**Finding a device's details.** Run `battery-tray.exe --probe-hid 046D` with the
-vendor ID. It writes `hid-probe.txt` in the current folder, listing the vendor's HID
-collections (product ID, interface, usage page, usage) and a few seconds of their
-reports. Device Manager also shows the IDs (Details → Hardware Ids). A device that has no
-vendor-specific collection (usage page FF00 or above) usually can't report its battery.
-Logitech's basic C542 "Wireless Receiver" is an example.
+**Finding a device's details.** Use [`tools/hid-probe`](tools/hid-probe/README.md):
+it lists HID devices and their collections (vendor and product ID, interface, usage
+page, usage), records their reports, and can send a command and show the answer. A
+device that has no vendor-specific collection (usage page FF00 or above) usually can't
+report its battery. Logitech's basic C542 "Wireless Receiver" is an example.
 
 **Valve controllers.** `valve.rs` decodes the Steam Controller's status report as
 documented by the Linux `hid-steam` driver, but hasn't been tested with hardware. If a
-controller doesn't show up, run `battery-tray.exe --probe-valve` with it on, move a stick
-during the 6-second probe, and look at (or share) `valve-probe.txt`.
+controller doesn't show up, run `hid-probe 28DE` with it on and move a stick during the
+recording.
 
-Use `cargo run --release -- --print` to check the readings.
+Use `cargo run --release --features dev -- --print` to check the readings.
 
 ## Translations
 
@@ -119,12 +120,20 @@ The language follows the Windows display language: `pt-BR` is tried first as
 
 ## Command-line options
 
+The app itself has one option, `--updated`, which the updater uses: wait for the
+previous copy to exit before starting.
+
+Everything else is for development and only exists in a build with the `dev` feature
+(`src/dev.rs`); release builds don't contain it:
+
+```powershell
+cargo build --release --features dev
+```
+
 | Option | Effect |
 | --- | --- |
 | `--print` | Print the battery readings and exit. |
 | `--check-update` | Check GitHub for a newer release, print the result and exit. |
-| `--probe-hid <VID>` | Write `hid-probe.txt`: the vendor's HID collections and sample reports. |
-| `--probe-valve` | The same for Valve devices, written to `valve-probe.txt`. |
 | `--flyout`, `--keyboard`, `--settings` | Open the flyout (with keyboard focus, or on the settings page) at startup. |
 | `--tray-menu` | Open the tray icon's right-click menu at startup. |
 | `--test-alert` | Pretend the first device is at 9% to show a low-battery notification. |
@@ -132,14 +141,13 @@ The language follows the Windows display language: `pt-BR` is tried first as
 | `--render-test <dir>` | Write the tray icons as raw RGBA files to `<dir>`. |
 | `--render-flyout <dir> [scale]` | Draw the main, settings and details views with the current readings as raw BGRA files (`<view>_<w>x<h>.bgra`), without a window. The README screenshots are made this way. |
 | `--render-app-icon <dir>` | Write the app icon sizes used to build `assets/app.ico`. |
-| `--updated` | Used by the updater: wait for the previous copy to exit before starting. |
 
 | Environment variable | Effect |
 | --- | --- |
-| `BATTERY_TRAY_LANG` | Language code (`cs`, `de-AT`, …) instead of the Windows language. |
-| `BATTERY_TRAY_MAX_ROWS` | Devices shown before the list scrolls (default 3). |
-| `BATTERY_TRAY_UPDATE_REPO` | `owner/name` of the GitHub repository to check for updates, e.g. a fork. |
-| `BATTERY_TRAY_DEBUG` | Log notification calls to stderr. |
+| `BATTERY_TRAY_LANG` | Language code (`cs`, `de-AT`, …) instead of the Windows language. Works in every build. |
+| `BATTERY_TRAY_MAX_ROWS` | `dev` builds: devices shown before the list scrolls (default 3). |
+| `BATTERY_TRAY_UPDATE_REPO` | `dev` builds: `owner/name` of the GitHub repository to check for updates. |
+| `BATTERY_TRAY_DEBUG` | `dev` builds: log notifications, shortcuts and Bluetooth readings to stderr. |
 
 ## How updates work
 
@@ -167,9 +175,10 @@ tests, and keeps these as workflow artifacts:
 - `BatteryTray-<version>-portable.zip`: exe, README and the `lang` folder
 - `BatteryTray-<version>-setup.exe`
 - `BatteryTray.exe`
+- `hid-probe.exe`
 
-To publish a release, raise `version` in `Cargo.toml`, commit, and push a matching tag.
-The workflow attaches the three files to a GitHub release:
+It also checks that the `dev` build compiles. To publish a release, raise `version` in `Cargo.toml`, commit, and push a matching tag.
+The workflow attaches these files to a GitHub release:
 
 ```powershell
 git tag v1.1.0

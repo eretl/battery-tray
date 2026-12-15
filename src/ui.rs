@@ -651,12 +651,18 @@ const SUBROW_H: f32 = 48.0;
 const DEVICE_H: f32 = DEVICE_HEAD_H + SUBROW_H;
 const EXPAND_H: f32 = 2.0 * SUBROW_H;
 
-/// Devices shown before a list scrolls. `BATTERY_TRAY_MAX_ROWS` overrides it (testing).
+/// Devices shown before a list scrolls. In `dev` builds `BATTERY_TRAY_MAX_ROWS` overrides
+/// it, to test scrolling.
 pub fn max_rows() -> usize {
-    static N: OnceLock<usize> = OnceLock::new();
-    *N.get_or_init(|| {
-        std::env::var("BATTERY_TRAY_MAX_ROWS").ok().and_then(|v| v.parse().ok()).filter(|&n| n >= 1).unwrap_or(3)
-    })
+    #[cfg(feature = "dev")]
+    {
+        static N: OnceLock<usize> = OnceLock::new();
+        *N.get_or_init(|| {
+            std::env::var("BATTERY_TRAY_MAX_ROWS").ok().and_then(|v| v.parse().ok()).filter(|&n| n >= 1).unwrap_or(3)
+        })
+    }
+    #[cfg(not(feature = "dev"))]
+    3
 }
 
 /// Height of a list of `n` items of `item` height, separated by ROW_GAP.

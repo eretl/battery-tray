@@ -34,7 +34,9 @@ Windows SmartScreen may warn you the first time, because the app isn't signed. C
 | Valve Steam Controller | **Experimental**, not yet tested with a real controller |
 
 **My device isn't listed.** Many devices can be added. Open an
-[issue](../../issues) with the device's name; developers will find what they need in
+[issue](../../issues) with the device's name. If you can, run `hid-probe.exe` (attached
+to every release, see [its instructions](tools/hid-probe/README.md)) and attach the
+`hid-probe.txt` it saves. Developers will find what they need in
 [DEVELOPMENT.md](DEVELOPMENT.md).
 
 Some devices don't report their battery to any app, so Battery Tray can't show them
