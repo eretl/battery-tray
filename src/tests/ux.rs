@@ -96,6 +96,7 @@ fn render(case: &Case) -> Rendered {
         alert_levels: &levels,
         default_alert: 20,
         full_alerts: &full,
+        hide_offline: &hidden,
         expanded: case.expanded,
         startup: true,
         tray_style: TrayStyle::Ring,
@@ -348,4 +349,28 @@ fn tray_icon_shows_low_battery_colour() {
     };
     assert!(!coloured(80));
     assert!(coloured(15) && coloured(5));
+}
+
+#[test]
+fn offline_tray_icons_are_dimmed_with_a_cross() {
+    for (dark, accent) in [(true, false), (false, false), (true, true)] {
+        let t = tray_theme(&sys_theme(dark, accent, 0x0078D4));
+        for style in [TrayStyle::Number, TrayStyle::Ring] {
+            for n in [16, 20, 24, 32] {
+                let on = ui::tray_icon(n, Some(Kind::Mouse), None, Some(crate::State { level: 64, charging: false }), style, 1.0, &t);
+                let off = ui::tray_icon_offline(n, Some(Kind::Mouse), None, style, &t);
+                assert_ne!(on, off, "{style:?} {n}px: offline looks the same");
+                // The cross is drawn at full strength: some pixels are as opaque as a
+                // connected icon's strongest ones.
+                let max_alpha = |px: &[u8]| px.chunks_exact(4).map(|p| p[3]).max().unwrap_or(0);
+                assert!(max_alpha(&off) >= 230, "{style:?} {n}px: no solid cross");
+                // Dimmed: far less ink overall than the connected icon.
+                let ink = |px: &[u8]| px.chunks_exact(4).map(|p| p[3] as u32).sum::<u32>();
+                assert!(ink(&off) < ink(&on), "{style:?} {n}px: not dimmed ({} vs {})", ink(&off), ink(&on));
+            }
+        }
+        // Unknown device (pinned, no longer listed): still a cross.
+        let px = ui::tray_icon_offline(16, None, None, TrayStyle::Number, &t);
+        assert!(px.chunks_exact(4).any(|p| p[3] >= 230));
+    }
 }

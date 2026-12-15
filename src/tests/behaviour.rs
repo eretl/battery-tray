@@ -162,13 +162,25 @@ fn alerts_are_per_device() {
 // ---------------------------------------------------------------- tray ---
 
 #[test]
-fn tray_shows_pinned_connected_devices_in_pin_order() {
+fn tray_shows_pinned_devices_in_pin_order() {
     let r = [dev(Kind::Mouse, "A", 50, false), dev(Kind::Headset, "B", 40, false), offline(Kind::Gamepad, "C")];
     let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
-    assert_eq!(tray_keys(&[], &[], &r), [""], "nothing pinned: one automatic icon");
-    assert_eq!(tray_keys(&s(&["B", "A"]), &[], &r), ["B", "A"]);
-    assert_eq!(tray_keys(&s(&["A", "C"]), &[], &r), ["A"], "disconnected pinned devices have no icon");
-    assert_eq!(tray_keys(&s(&["A"]), &s(&["A"]), &r), [""], "hidden devices have no icon");
+    assert_eq!(tray_keys(&[], &[], &[], &r), [""], "nothing pinned: one automatic icon");
+    assert_eq!(tray_keys(&s(&["B", "A"]), &[], &[], &r), ["B", "A"]);
+    assert_eq!(tray_keys(&s(&["A"]), &s(&["A"]), &[], &r), [""], "hidden devices have no icon");
+}
+
+#[test]
+fn disconnected_pinned_devices_keep_their_icon_unless_set_to_hide() {
+    let r = [dev(Kind::Mouse, "A", 50, false), offline(Kind::Gamepad, "C")];
+    let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+    // Default: kept (drawn dimmed with a cross), also when the device isn't listed at all.
+    assert_eq!(tray_keys(&s(&["A", "C"]), &[], &[], &r), ["A", "C"]);
+    assert_eq!(tray_keys(&s(&["C", "Gone"]), &[], &[], &r), ["C", "Gone"]);
+    // "Keep tray icon when disconnected" off: removed while disconnected, back when connected.
+    assert_eq!(tray_keys(&s(&["A", "C"]), &[], &s(&["C"]), &r), ["A"]);
+    assert_eq!(tray_keys(&s(&["C"]), &[], &s(&["C"]), &r), [""], "only one, hidden: the automatic icon");
+    assert_eq!(tray_keys(&s(&["A"]), &[], &s(&["A"]), &r), ["A"], "connected: shown whatever the setting");
 }
 
 #[test]

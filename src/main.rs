@@ -144,6 +144,9 @@ struct App {
     alerts: alerts::Alerts,
     /// Devices with the fully-charged notification on ("FullAlerts").
     full_alerts: Vec<String>,
+    /// Devices whose pinned tray icon is removed while disconnected ("HideOffline");
+    /// the others keep it, dimmed with a ✕.
+    hide_offline: Vec<String>,
     /// Device whose notification options are open in Settings.
     expanded: Option<usize>,
     theme: SysTheme,
@@ -480,7 +483,7 @@ struct TrayEntry {
     icon: tray::NotifyIcon,
     /// What the icon shows (kind, device, state, style, theme, size). When it changes, the
     /// icon's cached frames are dropped; pulse steps are frames of the same key.
-    drawn: Option<(Option<Kind>, Option<String>, Option<State>, ui::TrayStyle, SysTheme, i32)>,
+    drawn: Option<(Option<Kind>, Option<String>, Option<State>, bool, ui::TrayStyle, SysTheme, i32)>,
 }
 
 /// Fits a tooltip into Windows' buffer: 127 UTF-16 units (plus the terminating zero).
@@ -511,13 +514,14 @@ fn clamp_tip(tip: String) -> String {
     out
 }
 
-/// One tray icon per pinned, connected device, or a single automatic one otherwise.
-/// Keys of the tray icons to show: each pinned device that is connected and not hidden,
-/// in pin order, or `""` (one automatic icon) if there is none.
-fn tray_keys(pinned: &[String], hidden: &[String], readings: &[Reading]) -> Vec<String> {
+/// Keys of the tray icons to show: each pinned device that is not hidden, in pin order,
+/// or `""` (one automatic icon) if there is none. A disconnected pinned device keeps its
+/// icon (drawn dimmed with a ✕) unless it is in `hide_offline`.
+fn tray_keys(pinned: &[String], hidden: &[String], hide_offline: &[String], readings: &[Reading]) -> Vec<String> {
+    let connected = |p: &String| readings.iter().any(|r| &r.name == p && r.state.is_some());
     let mut wanted: Vec<String> = pinned
         .iter()
-        .filter(|p| !hidden.contains(p) && readings.iter().any(|r| &r.name == *p && r.state.is_some()))
+        .filter(|p| !hidden.contains(p) && (connected(p) || !hide_offline.contains(p)))
         .cloned()
         .collect();
     if wanted.is_empty() {
@@ -527,7 +531,7 @@ fn tray_keys(pinned: &[String], hidden: &[String], readings: &[Reading]) -> Vec<
 }
 
 fn update_tray(app: &mut App) {
-    let wanted = tray_keys(&app.pinned, &app.hidden, &app.readings);
+    let wanted = tray_keys(&app.pinned, &app.hidden, &app.hide_offline, &app.readings);
 
     app.trays.retain(|t| wanted.contains(&t.key));
     for (i, key) in wanted.iter().enumerate() {
@@ -553,11 +557,16 @@ fn update_tray(app: &mut App) {
         let charging = state.is_some_and(|s| s.charging);
         any_charging |= charging;
         let pulse = if charging && animate { app.pulse } else { PULSE_STEPS };
-        let key = (kind, name, state, app.tray_style, app.theme, size);
+        // A pinned device known to be disconnected (not just not read yet).
+        let offline = !e.key.is_empty() && state.is_none() && app.have_readings;
+        let key = (kind, name, state, offline, app.tray_style, app.theme, size);
         if e.drawn.as_ref() != Some(&key) {
             e.icon.clear_frames();
         }
-        let draw = || ui::tray_icon(size as usize, kind, key.1.as_deref(), state, app.tray_style, pulse as f32 / PULSE_STEPS as f32, &t);
+        let draw = || match offline {
+            true => ui::tray_icon_offline(size as usize, kind, key.1.as_deref(), app.tray_style, &t),
+            false => ui::tray_icon(size as usize, kind, key.1.as_deref(), state, app.tray_style, pulse as f32 / PULSE_STEPS as f32, &t),
+        };
 
         let tip = if !app.have_readings {
             i18n::tr().tip_reading.to_string()
@@ -877,6 +886,7 @@ fn paint_flyout(hwnd: HWND) {
                 alert_levels: &a.alert_levels,
                 default_alert: DEFAULT_ALERT,
                 full_alerts: &a.full_alerts,
+                hide_offline: &a.hide_offline,
                 expanded: a.expanded,
                 startup: a.startup,
                 tray_style: a.tray_style,
@@ -1000,6 +1010,14 @@ fn perform(hwnd: HWND, action: ui::Action) {
                 toggle_name(&mut a.full_alerts, &name);
                 save_list("FullAlerts", &a.full_alerts);
                 a.alerts.full_done.remove(&name);
+            });
+        }
+        KeepOffline(i) => {
+            with_app(|a| {
+                let Some(name) = a.readings.get(i).map(|r| r.name.clone()) else { return };
+                toggle_name(&mut a.hide_offline, &name);
+                save_list("HideOffline", &a.hide_offline);
+                update_tray(a);
             });
         }
         Pin(i) | Show(i) => {
@@ -1160,13 +1178,22 @@ fn build_flyout_a11y_model(_hwnd: HWND) -> Option<a11y::Model> {
                     Expand(i) => {
                         let level = alert_level(a, &name_of(i));
                         let full = a.full_alerts.contains(&name_of(i));
-                        it.name = format!("{}: {}", name_of(i), tr.notifications);
+                        it.name = format!("{}: {}", name_of(i), tr.device_options);
                         let open = a.expanded == Some(i);
                         it.action = Some(if open { "Collapse" } else { "Expand" });
                         it.state |= if open { STATE_EXPANDED } else { STATE_COLLAPSED };
                         let low = if level == 0 { tr.off.to_string() } else { format!("{level}%") };
                         let full = if full { tr.on } else { tr.off };
-                        it.description = Some(format!("{}: {low}. {}: {full}.", tr.low_battery, tr.when_full));
+                        let keep = if a.hide_offline.contains(&name_of(i)) { tr.off } else { tr.on };
+                        it.description = Some(format!("{}: {low}. {}: {full}. {}: {keep}.", tr.low_battery, tr.when_full, tr.keep_offline));
+                    }
+                    KeepOffline(i) => {
+                        it.name = format!("{}: {}", name_of(i), tr.keep_offline);
+                        it.role = ROLE_CHECKBUTTON;
+                        it.action = Some("Toggle");
+                        if !a.hide_offline.contains(&name_of(i)) {
+                            it.state |= STATE_CHECKED;
+                        }
                     }
                     FullCharge(i) => {
                         it.name = format!("{}: {}", name_of(i), tr.when_full);
@@ -1868,6 +1895,7 @@ fn main() {
             pulsing: false,
             alerts: Default::default(),
             full_alerts: load_list("FullAlerts"),
+            hide_offline: load_list("HideOffline"),
             expanded: None,
             theme: read_theme(),
             flyout: null_mut(),

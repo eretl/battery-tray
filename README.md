@@ -56,7 +56,8 @@ You can draw your own device icons as SVG files; see [icons/README.md](icons/REA
 **Flyout.** Click the tray icon to see all your devices:
 
 - **Pin a device**: click it to give it its own tray icon. With nothing pinned, one icon
-  shows the device with the lowest battery.
+  shows the device with the lowest battery. When a pinned device disconnects, its icon
+  stays, dimmed with a ✕ (or goes away, if you turn that off in Settings).
 - **Time left**: devices show an estimate such as "About 9 h left" or "Full in 40 min"
   once they've been in use for a while.
 - **Battery history**: the arrow (›) on a device opens a graph of its last 24 hours.
@@ -69,12 +70,15 @@ You can draw your own device icons as SVG files; see [icons/README.md](icons/REA
 
 - **Per device**:
   - **Show**: turn off to hide a device you don't care about.
-  - **Notifications** (click to open):
+  - **Notifications and tray icon** (click to open):
     - **Low battery**: the level that triggers a notification (off, or 10–50%; default
       20%). A second one comes at half that level. **Remind me in 30 min** on the
       notification snoozes it; it goes away by itself once the device is charging.
     - **When fully charged**: a notification when the device reaches 100% while
       charging, so you know when to unplug it. Off by default.
+    - **Keep tray icon when disconnected**: a pinned device's tray icon stays, dimmed
+      with a ✕, while the device is off or out of range. Turn it off to hide the icon
+      until the device is back. On by default.
 - **Tray icon**: **Number** writes the percentage inside the device outline; **Ring**
   draws the device inside a ring that fills up with the battery level (yellow and red
   when low). While a device charges, its ⚡ (or its ring) slowly pulses, unless

@@ -33,6 +33,11 @@ pub fn run_tool(args: &[String]) -> bool {
                             let px = ui::tray_icon(n, k, None, st, style, pulse, &t);
                             let _ = std::fs::write(format!("{dir}/{}_{n}_{name}{suffix}{p}.rgba", if dark { "d" } else { "l" }), px);
                         }
+                        // A pinned device while disconnected ("_off").
+                        if st.is_some() {
+                            let px = ui::tray_icon_offline(n, k, None, style, &t);
+                            let _ = std::fs::write(format!("{dir}/{}_{n}_{name}{suffix}_off.rgba", if dark { "d" } else { "l" }), px);
+                        }
                     }
                 }
             }
@@ -74,6 +79,7 @@ pub fn run_tool(args: &[String]) -> bool {
                 alert_levels: &alerts,
                 default_alert: DEFAULT_ALERT,
                 full_alerts: &full_alerts,
+                hide_offline: &[],
                 expanded,
                 startup: startup_enabled(),
                 tray_style: load_tray_style(),

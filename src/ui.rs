@@ -364,6 +364,22 @@ impl Canvas {
         self.poly(&pts, c, false);
     }
 
+    /// A ✕ centred on (cx, cy): two bars `size` long (tip to tip) and `thick` wide, as
+    /// one polygon. `pad` > 0 first cuts a hole that much larger around it.
+    pub fn cross(&mut self, cx: f32, cy: f32, size: f32, thick: f32, c: Rgba, pad: f32) {
+        let shape = |grow: f32| -> Vec<(f32, f32)> {
+            let (l, h) = (size / 2.0 + grow, thick / 2.0 + grow);
+            // A plus sign, turned 45°.
+            let plus = [(h, l), (h, h), (l, h), (l, -h), (h, -h), (h, -l), (-h, -l), (-h, -h), (-l, -h), (-l, h), (-h, h), (-h, l)];
+            let k = std::f32::consts::FRAC_1_SQRT_2;
+            plus.iter().map(|&(x, y)| (cx + (x - y) * k, cy + (x + y) * k)).collect()
+        };
+        if pad > 0.0 {
+            self.poly(&shape(pad), c, true);
+        }
+        self.poly(&shape(0.0), c, false);
+    }
+
     /// Part of an annulus (outer radius `ro`, inner `ri`) from 12 o'clock clockwise, `frac`
     /// of the full circle, with round ends unless it is closed.
     pub fn arc(&mut self, cx: f32, cy: f32, ro: f32, ri: f32, frac: f32, c: Rgba) {
@@ -712,8 +728,29 @@ pub enum TrayStyle {
 /// the charging pulse: it fades the ⚡ (number style) or the ring's filled part.
 #[allow(clippy::too_many_arguments)]
 pub fn tray_icon(n: usize, kind: Option<Kind>, name: Option<&str>, state: Option<State>, style: TrayStyle, pulse: f32, t: &Theme) -> Vec<u8> {
+    draw_tray_icon(n, kind, name, state, style, pulse, t, false)
+}
+
+/// Tray icon of a pinned device that is not connected: the device dimmed, with a ✕ where
+/// the number goes (number style) or as a badge in the corner (ring style).
+pub fn tray_icon_offline(n: usize, kind: Option<Kind>, name: Option<&str>, style: TrayStyle, t: &Theme) -> Vec<u8> {
+    draw_tray_icon(n, kind, name, None, style, 1.0, t, true)
+}
+
+/// How strongly an offline device's outline is drawn (its ✕ is at full strength).
+const OFFLINE_DIM: f32 = 0.4;
+
+#[allow(clippy::too_many_arguments)]
+fn draw_tray_icon(n: usize, kind: Option<Kind>, name: Option<&str>, state: Option<State>, style: TrayStyle, pulse: f32, t: &Theme, offline: bool) -> Vec<u8> {
     let mut c = Canvas::new(n, n);
-    let ink = if state.is_some() { t.text } else { t.text2 };
+    let ink = match (offline, state) {
+        (true, _) => [t.text[0], t.text[1], t.text[2], t.text[3] * OFFLINE_DIM],
+        (false, Some(_)) => t.text,
+        (false, None) => t.text2,
+    };
+    let nf = n as f32;
+    // Bars of whole-ish pixels: 2 px at 16–20 px, 3 at 24–32.
+    let cross_thick = (nf * 0.1).round().max(2.0);
     let level_col = match state {
         Some(s) if !s.charging && s.level <= 20 => level_color(t, &s),
         _ => ink,
@@ -733,14 +770,19 @@ pub fn tray_icon(n: usize, kind: Option<Kind>, name: Option<&str>, state: Option
         TrayStyle::Number => {
             draw(&mut c, n, 0, 0.2 + 0.8 * pulse, false);
             let txt = state.map(|s| s.level.to_string()).unwrap_or_else(|| "–".into());
-            if let Some([x, y, w, h]) = icon.number_box(n, charging) {
-                c.fit_text(&txt, x, y, w, h, Some(level_col));
+            match (offline, icon.number_box(n, charging)) {
+                (true, Some([x, y, w, h])) => {
+                    let size = w.min(h).min(nf * 0.5).max(nf * 0.3);
+                    c.cross(x + w / 2.0, y + h / 2.0, size, cross_thick, t.text, 0.0);
+                }
+                (true, None) => c.cross(nf / 2.0, nf / 2.0, nf * 0.5, cross_thick, t.text, 0.0),
+                (false, Some([x, y, w, h])) => c.fit_text(&txt, x, y, w, h, Some(level_col)),
+                (false, None) => {}
             }
         }
         TrayStyle::Ring => {
             // Whole-pixel ring: 2 px at 16–20 px, 3 at 24, 4 at 32; a 1–2 px gap; the
             // device outline (without its number) in the middle.
-            let nf = n as f32;
             let th = (nf * 0.11).round().max(2.0);
             let gap = (nf / 16.0).round().max(1.0);
             let (cx, cy, ro) = (nf / 2.0, nf / 2.0, nf / 2.0);
@@ -752,6 +794,12 @@ pub fn tray_icon(n: usize, kind: Option<Kind>, name: Option<&str>, state: Option
             }
             let inner = n.saturating_sub(2 * (th + gap) as usize).max(1);
             draw(&mut c, inner, (n - inner) as i32 / 2, 1.0, true);
+            if offline {
+                // Badge in the bottom-right corner, cut free of the ring under it.
+                let size = (nf * 0.42).round();
+                let at = nf - size / 2.0 - nf / 32.0;
+                c.cross(at, at, size, cross_thick, t.text, (nf / 16.0).max(1.0));
+            }
         }
     }
     c.to_rgba()
@@ -788,7 +836,7 @@ const DEVICE_HEAD_H: f32 = 52.0;
 /// Rows of a device card below its header (Notifications, and when expanded its two rows).
 const SUBROW_H: f32 = 48.0;
 const DEVICE_H: f32 = DEVICE_HEAD_H + SUBROW_H;
-const EXPAND_H: f32 = 2.0 * SUBROW_H;
+const EXPAND_H: f32 = 3.0 * SUBROW_H;
 
 /// Devices shown before a list scrolls. In `dev` builds `BATTERY_TRAY_MAX_ROWS` overrides
 /// it, to test scrolling.
@@ -872,6 +920,8 @@ pub enum Action {
     FullCharge(usize),
     /// Toggle whether `readings[i]` is shown.
     Show(usize),
+    /// Toggle whether the pinned tray icon of `readings[i]` stays while it is disconnected.
+    KeepOffline(usize),
     /// Open the details view of `readings[i]`.
     Details(usize),
     /// Check for updates, or install the update found.
@@ -908,6 +958,8 @@ pub struct FlyoutModel<'a> {
     pub default_alert: u8,
     /// Devices with the fully-charged notification on.
     pub full_alerts: &'a [String],
+    /// Devices whose pinned tray icon is removed while they are disconnected.
+    pub hide_offline: &'a [String],
     /// Device whose notification options are open (settings).
     pub expanded: Option<usize>,
     pub startup: bool,
@@ -1245,7 +1297,7 @@ fn render_settings(c: &mut Canvas, s: f32, t: &Theme, m: &FlyoutModel, tg: &mut 
         if !open {
             c.text(&fo.regular, 14.0 * s, right - 24.0 * s - vw, row_cy + 5.0 * s, &value, t.text2);
         }
-        let label = ellipsize(&fo.regular, 14.0 * s, tr.notifications, right - 24.0 * s - vw - 12.0 * s - x - 52.0 * s);
+        let label = ellipsize(&fo.regular, 14.0 * s, tr.device_options, right - 24.0 * s - vw - 12.0 * s - x - 52.0 * s);
         c.text(&fo.regular, 14.0 * s, x + 52.0 * s, row_cy + 5.0 * s, &label, t.text);
         if !open {
             return;
@@ -1278,6 +1330,17 @@ fn render_settings(c: &mut Canvas, s: f32, t: &Theme, m: &FlyoutModel, tg: &mut 
         let label = ellipsize(&fo.regular, 14.0 * s, tr.when_full, right - 40.0 * s - 12.0 * s - x - 52.0 * s);
         c.text(&fo.regular, 14.0 * s, x + 52.0 * s, row_cy + 5.0 * s, &label, t.text);
         toggle(c, t, s, right - 40.0 * s, row_cy, full, hover);
+
+        // Keep the pinned tray icon (dimmed, with a ✕) while disconnected: switch.
+        let dy = dy + SUBROW_H * s;
+        c.rect(x + s, dy, cw - 2.0 * s, s.max(1.0), 0.0, t.divider);
+        let row_cy = dy + SUBROW_H * s / 2.0;
+        let area = [x + 44.0 * s, dy + 8.0 * s, right + 8.0 * s - x - 44.0 * s, SUBROW_H * s - 16.0 * s];
+        let (hover, press) = tg.push(area, 4.0 * s, Action::KeepOffline(i));
+        subtle(c, t, area, 4.0 * s, (hover, press));
+        let label = ellipsize(&fo.regular, 14.0 * s, tr.keep_offline, right - 40.0 * s - 12.0 * s - x - 52.0 * s);
+        c.text(&fo.regular, 14.0 * s, x + 52.0 * s, row_cy + 5.0 * s, &label, t.text);
+        toggle(c, t, s, right - 40.0 * s, row_cy, !m.hide_offline.contains(&r.name), hover);
     });
 
     // Bottom: app settings in a footer band below a full-width divider, set apart from the
