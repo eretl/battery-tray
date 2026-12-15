@@ -140,7 +140,7 @@ cargo build --release --features dev
 | `--tray-menu` | Open the tray icon's right-click menu at startup. |
 | `--test-alert` | Pretend the first device is at 9% to show a low-battery notification. |
 | `--test-toast [keep]` | Show a sample notification and report whether Windows accepted it; removed again unless `keep`. |
-| `--render-test <dir>` | Write the tray icons (both styles) as raw RGBA files to `<dir>`. |
+| `--render-test <dir>` | Write the tray icons (both styles, steady and at the dimmest point of the charging pulse) as raw RGBA files to `<dir>`. |
 | `--render-flyout <dir> [scale]` | Draw the main, settings and details views with the current readings as raw BGRA files (`<view>_<w>x<h>.bgra`), without a window. The README screenshots are made this way. |
 | `--render-app-icon <dir>` | Write the app icon sizes used to build `assets/app.ico`. |
 

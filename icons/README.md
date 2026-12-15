@@ -46,7 +46,9 @@ Battery Tray also reads these markers:
 | `<rect id="number" …>` (in `defs`) | The box the battery percentage is written into. Without it no number is shown. |
 | `<rect id="number-charging" …>` (in `defs`) | The box while charging, if it differs. |
 | `class="idle"` | Drawn only when the device isn't charging. |
-| `class="charging"` | Drawn only while it charges (usually a ⚡ that replaces part of the outline). |
+| `class="charging"` | Drawn only while it charges (usually a ⚡ that replaces part of the outline). These parts pulse slowly in the tray. |
+| `class="number"` | Drawn only in the **Number** tray style. |
+| `class="ring"` | Drawn only inside the **Ring** style's ring, where the icon is about 10 px: a filled silhouette with cut-out details reads better there than an outline. Without `ring` elements, the outline is used. |
 | `class="inset"` on a black `rect` in a mask | The inner edge of an outline, drawn one line width inside the shape. The app redraws it with the line width rounded to whole pixels, so outlines stay sharp at every size. |
 | `class="outset"` on a black `rect` in a mask | A gap one line width around something, like the ring around the charging badge; also rounded to whole pixels. |
 | `data-line` on `svg` | That line width, in `viewBox` units (default 1). |

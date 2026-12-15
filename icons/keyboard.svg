@@ -10,7 +10,25 @@
     <rect id="number" x="1.5" y="3" width="13" height="10"/>
     <rect id="number-charging" x="1.5" y="3" width="7.5" height="7"/>
   </defs>
-  <rect x="0" y="1" width="16" height="14" rx="2.5" mask="url(#outline)"/>
-  <!-- Charging badge in the bottom-right corner. -->
-  <g class="charging"><polygon points="13.72,8 10.3,12.64 12.7,12.64 12.16,16 15.7,11.2 13.3,11.2"/></g>
+  <!-- The number style. -->
+  <g class="number">
+    <rect x="0" y="1" width="16" height="14" rx="2.5" mask="url(#outline)"/>
+    <!-- Charging badge in the bottom-right corner. -->
+    <g class="charging"><polygon points="14.2,8 10.18,12.8 12.52,12.8 11.8,16 15.82,11.04 13.48,11.04"/></g>
+  </g>
+  <!-- Inside the ring style's ring: a filled silhouette, readable at 10 px. -->
+  <g class="ring">
+    <g class="idle">
+      <mask id="ring-cut">
+        <rect width="16" height="16" fill="white"/>
+        <rect x="2.2" y="5" width="2.6" height="2.2" fill="black"/>
+        <rect x="6.7" y="5" width="2.6" height="2.2" fill="black"/>
+        <rect x="11.2" y="5" width="2.6" height="2.2" fill="black"/>
+        <rect x="4" y="9.2" width="8" height="1.8" fill="black"/>
+      </mask>
+      <rect x="0" y="3" width="16" height="10" rx="2" mask="url(#ring-cut)"/>
+    </g>
+    <!-- While charging: a large bolt instead of the device. -->
+    <g class="charging"><polygon points="9.92,0.5 3.488,9.5 7.232,9.5 6.08,15.5 12.512,6.2 8.768,6.2"/></g>
+  </g>
 </svg>

@@ -75,8 +75,10 @@ You can draw your own device icons as SVG files; see [icons/README.md](icons/REA
     - **When fully charged**: a notification when the device reaches 100% while
       charging, so you know when to unplug it. Off by default.
 - **Tray icon**: **Number** writes the percentage inside the device outline; **Ring**
-  draws the outline inside a ring that fills up with the battery level (yellow and red
-  when low).
+  draws the device inside a ring that fills up with the battery level (yellow and red
+  when low). While a device charges, its ⚡ (or its ring) slowly pulses, unless
+  animation effects are turned off in Windows (**Settings → Accessibility → Visual
+  effects**).
 - **Start with Windows.**
 - **Updates**: shows your version. **Check for updates** looks for a newer release on
   GitHub, and **Update** installs it and restarts Battery Tray. It only checks when you

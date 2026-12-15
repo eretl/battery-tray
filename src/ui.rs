@@ -242,7 +242,7 @@ impl Canvas {
 
     /// Filled lightning bolt in the box (x, y, w, h); `pad` > 0 cuts a hole that much larger.
     pub fn bolt(&mut self, x: f32, y: f32, w: f32, h: f32, c: Rgba, pad: f32) {
-        const B: [(f32, f32); 6] = [(0.62, 0.0), (0.05, 0.58), (0.45, 0.58), (0.36, 1.0), (0.95, 0.40), (0.55, 0.40)];
+        const B: [(f32, f32); 6] = [(0.70, 0.0), (0.03, 0.60), (0.42, 0.60), (0.30, 1.0), (0.97, 0.38), (0.58, 0.38)];
         let at = |p: f32, (bx, by): (f32, f32)| {
             let (cx, cy) = (x + w / 2.0, y + h / 2.0);
             let (sx, sy) = ((w + 2.0 * p) / w, (h + 2.0 * p) / h);
@@ -543,8 +543,10 @@ pub enum TrayStyle {
 /// taskbar's text colour, from the device's SVG icon (`icons.rs`), with the battery level
 /// either written inside it in Segoe UI Variable or shown as a ring around it (`style`).
 /// Low battery colours the number or the ring (yellow ≤ 20 %, red ≤ 10 %). `name`: the
-/// device, for a device-specific icon file.
-pub fn tray_icon(n: usize, kind: Option<Kind>, name: Option<&str>, state: Option<State>, style: TrayStyle, t: &Theme) -> Vec<u8> {
+/// device, for a device-specific icon file. `pulse` (0..=1, 1 = steady) is the phase of
+/// the charging pulse: it fades the ⚡ (number style) or the ring's filled part.
+#[allow(clippy::too_many_arguments)]
+pub fn tray_icon(n: usize, kind: Option<Kind>, name: Option<&str>, state: Option<State>, style: TrayStyle, pulse: f32, t: &Theme) -> Vec<u8> {
     let mut c = Canvas::new(n, n);
     let ink = if state.is_some() { t.text } else { t.text2 };
     let level_col = match state {
@@ -553,8 +555,9 @@ pub fn tray_icon(n: usize, kind: Option<Kind>, name: Option<&str>, state: Option
     };
     let charging = state.is_some_and(|s| s.charging);
     let icon = crate::icons::get(kind, name);
-    let draw = |c: &mut Canvas, size: usize, off: i32| {
-        for (i, cov) in icon.render(size, charging).into_iter().enumerate() {
+    let pulse = if charging { pulse.clamp(0.0, 1.0) } else { 1.0 };
+    let draw = |c: &mut Canvas, size: usize, off: i32, amount: f32, ring: bool| {
+        for (i, cov) in icon.render_pulse(size, charging, amount, ring).into_iter().enumerate() {
             if cov > 0.0 {
                 c.blend(off + (i % size) as i32, off + (i / size) as i32, ink, cov);
             }
@@ -563,7 +566,7 @@ pub fn tray_icon(n: usize, kind: Option<Kind>, name: Option<&str>, state: Option
 
     match style {
         TrayStyle::Number => {
-            draw(&mut c, n, 0);
+            draw(&mut c, n, 0, 0.2 + 0.8 * pulse, false);
             let txt = state.map(|s| s.level.to_string()).unwrap_or_else(|| "–".into());
             if let Some([x, y, w, h]) = icon.number_box(n, charging) {
                 c.fit_text(&txt, x, y, w, h, Some(level_col));
@@ -579,10 +582,11 @@ pub fn tray_icon(n: usize, kind: Option<Kind>, name: Option<&str>, state: Option
             let track = [ink[0], ink[1], ink[2], ink[3] * 0.3];
             c.arc(cx, cy, ro, ro - th, 1.0, track);
             if let Some(s) = state {
-                c.arc(cx, cy, ro, ro - th, s.level.min(100) as f32 / 100.0, level_col);
+                let col = [level_col[0], level_col[1], level_col[2], level_col[3] * (0.4 + 0.6 * pulse)];
+                c.arc(cx, cy, ro, ro - th, s.level.min(100) as f32 / 100.0, col);
             }
             let inner = n.saturating_sub(2 * (th + gap) as usize).max(1);
-            draw(&mut c, inner, (n - inner) as i32 / 2);
+            draw(&mut c, inner, (n - inner) as i32 / 2, 1.0, true);
         }
     }
     c.to_rgba()

@@ -9,7 +9,8 @@
 //! `mask` (luminance), `rect` (rx/ry), `circle`, `ellipse`, `line`, `polyline`,
 //! `polygon`, `path` (all commands), with `fill`, `fill-rule`, `stroke`, `stroke-width`,
 //! `opacity` and `mask`. Elements with the class `idle` or `charging` are only drawn in
-//! that state; rectangles with the class `inset` (the inner edge of an outline) or
+//! that state; `class="number"` elements only in the number style and `class="ring"` ones
+//! only inside the ring style's ring (a simpler, filled drawing); rectangles with the class `inset` (the inner edge of an outline) or
 //! `outset` (a gap around a badge) are snapped to whole pixels; the rectangles with the ids `number` and `number-charging` (in `defs`) are where
 //! the battery percentage goes; `data-glyph` on the `svg` element is the Segoe Fluent
 //! Icons code point used in the flyout.
@@ -47,6 +48,8 @@ pub struct Icon {
     number: Option<[f32; 4]>,
     number_charging: Option<[f32; 4]>,
     pub glyph: Option<char>,
+    /// Has `class="ring"` elements: a simpler drawing for inside the ring.
+    has_ring: bool,
 }
 
 /// The icon for a device: `icons/<name>.svg` next to the exe, then the kind's file next to
@@ -104,7 +107,11 @@ impl Icon {
             Some([n.num("x", 0.0), n.num("y", 0.0), n.num("width", 0.0), n.num("height", 0.0)])
         };
         let glyph = root.attr("data-glyph").and_then(|g| u32::from_str_radix(g.trim().trim_start_matches("U+"), 16).ok()).and_then(char::from_u32);
-        Some(Icon { number: rect("number"), number_charging: rect("number-charging"), glyph, view, root })
+        fn any_class(n: &Node, c: &str) -> bool {
+            n.attr("class").is_some_and(|v| v.split_whitespace().any(|t| t == c)) || n.children.iter().any(|k| any_class(k, c))
+        }
+        let has_ring = any_class(&root, "ring");
+        Some(Icon { number: rect("number"), number_charging: rect("number-charging"), glyph, view, has_ring, root })
     }
 
     /// Where the percentage goes, in pixels of an `n`×`n` icon.
@@ -119,11 +126,29 @@ impl Icon {
     }
 
     /// Coverage (0..=1) of the icon's shapes, row by row, on an `n`×`n` grid.
+    #[cfg(test)]
     pub fn render(&self, n: usize, charging: bool) -> Vec<f32> {
+        self.draw(n, charging, false, false)
+    }
+
+    /// Like `render`, with the charging-only parts (`class="charging"`: the ⚡, and the
+    /// cuts made for it) shown at `amount` (0..=1), for the charging pulse.
+    /// `ring`: the drawing for inside the ring (`class="ring"` instead of `class="number"`
+    /// elements, if the icon has any).
+    pub fn render_pulse(&self, n: usize, charging: bool, amount: f32, ring: bool) -> Vec<f32> {
+        let full = self.draw(n, charging, false, ring);
+        if !charging || amount >= 1.0 {
+            return full;
+        }
+        let base = self.draw(n, charging, true, ring);
+        base.iter().zip(&full).map(|(b, f)| b + (f - b) * amount.max(0.0)).collect()
+    }
+
+    fn draw(&self, n: usize, charging: bool, skip_charging: bool, ring: bool) -> Vec<f32> {
         let (s, ox, oy) = self.transform(n);
-        let ctx = Ctx { n, s, ox, oy, charging, root: &self.root };
-        let layer = ctx.node(&self.root, &Style::default(), false);
-        layer.a
+        let ring = ring && self.has_ring;
+        let ctx = Ctx { n, s, ox, oy, charging, skip_charging, ring, root: &self.root };
+        ctx.node(&self.root, &Style::default(), false).a
     }
 }
 
@@ -632,6 +657,10 @@ struct Ctx<'a> {
     ox: f32,
     oy: f32,
     charging: bool,
+    /// Leave out `class="charging"` elements even while charging (`render_pulse`).
+    skip_charging: bool,
+    /// Draw `class="ring"` elements and leave out `class="number"` ones (else the reverse).
+    ring: bool,
     root: &'a Node,
 }
 
@@ -640,7 +669,11 @@ impl Ctx<'_> {
     fn node(&self, node: &Node, parent: &Style, in_mask: bool) -> Layer {
         let mut out = Layer::new(self.n);
         let class = |c: &str| node.attr("class").is_some_and(|v| v.split_whitespace().any(|t| t == c));
-        if (class("idle") && self.charging) || (class("charging") && !self.charging) {
+        if (class("idle") && self.charging)
+            || (class("charging") && (!self.charging || self.skip_charging))
+            || (class("ring") && !self.ring)
+            || (class("number") && self.ring)
+        {
             return out;
         }
         if node.attr("display") == Some("none") || node.attr("visibility") == Some("hidden") {
@@ -832,6 +865,9 @@ mod tests {
                 }
             }
             assert_ne!(icon.render(16, false), icon.render(16, true), "{name}.svg looks the same while charging");
+            assert!(icon.has_ring, "{name}.svg has no ring drawing");
+            assert_ne!(icon.render_pulse(10, false, 1.0, true), icon.render(10, false), "{name}.svg ring drawing not used");
+            assert_ne!(icon.render_pulse(16, true, 0.0, false), icon.render(16, true), "{name}.svg doesn't pulse");
         }
     }
 

@@ -41,7 +41,7 @@ use windows_sys::Win32::Graphics::Dwm::*;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Registry::*;
-use windows_sys::Win32::System::SystemInformation::GetLocalTime;
+use windows_sys::Win32::System::SystemInformation::{GetLocalTime, GetTickCount64};
 use windows_sys::Win32::System::Threading::CreateMutexW;
 use windows_sys::Win32::UI::Controls::MARGINS;
 use windows_sys::Win32::UI::HiDpi::*;
@@ -68,6 +68,10 @@ const NIN_KEYSELECT: u32 = WM_USER + 1; // Enter/Space on a focused tray icon
 const THEME_TIMER: usize = 1;
 const DEVCHANGE_TIMER: usize = 2;
 const ANIM_TIMER: usize = 3;
+/// Charging pulse of the tray icons: runs while a tray icon shows a charging device.
+const PULSE_TIMER: usize = 4;
+const PULSE_MS: u64 = 2400; // one slow breath
+const PULSE_STEPS: u8 = 16;
 const CMD_REFRESH: u32 = 1;
 const CMD_QUIT: u32 = 2;
 const CMD_SETTINGS: u32 = 3;
@@ -100,6 +104,10 @@ struct App {
     startup: bool,
     /// Number inside the outline, or a ring around it (Settings → Tray icon).
     tray_style: ui::TrayStyle,
+    /// Charging pulse: current step (0..=PULSE_STEPS, PULSE_STEPS = brightest), and
+    /// whether its timer runs.
+    pulse: u8,
+    pulsing: bool,
     /// Lowest alert threshold already notified per device (reset when charging/recovered).
     alerted: std::collections::HashMap<String, u8>,
     /// "Remind me later" from a notification: when to alert the device again.
@@ -438,8 +446,8 @@ struct TrayEntry {
     /// "" = automatic (lowest battery); otherwise the pinned device's name.
     key: String,
     icon: tray::NotifyIcon,
-    /// What the icon shows (kind, device, state, style, theme, size): redrawn only when it changes.
-    drawn: Option<(Option<Kind>, Option<String>, Option<State>, ui::TrayStyle, SysTheme, i32)>,
+    /// What the icon shows (kind, device, state, style, pulse step, theme, size): redrawn only when it changes.
+    drawn: Option<(Option<Kind>, Option<String>, Option<State>, ui::TrayStyle, u8, SysTheme, i32)>,
 }
 
 fn clamp_tip(mut tip: String) -> String {
@@ -478,12 +486,20 @@ fn update_tray(app: &mut App) {
     let t = tray_theme(&app.theme);
     let auto = lowest(app).cloned();
     let mut trays = std::mem::take(&mut app.trays);
+    let animate = animations_enabled();
+    let mut any_charging = false;
     for e in &mut trays {
         let dev = if e.key.is_empty() { auto.clone() } else { app.readings.iter().find(|r| r.name == e.key).cloned() };
         let (kind, state) = (dev.as_ref().map(|r| r.kind), dev.as_ref().and_then(|r| r.state));
         let name = dev.as_ref().map(|r| r.name.clone());
-        let key = (kind, name, state, app.tray_style, app.theme, size);
-        let pixels = (e.drawn.as_ref() != Some(&key)).then(|| ui::tray_icon(size as usize, kind, key.1.as_deref(), state, app.tray_style, &t));
+        let charging = state.is_some_and(|s| s.charging);
+        any_charging |= charging;
+        let pulse = if charging && animate { app.pulse } else { PULSE_STEPS };
+        let key = (kind, name, state, app.tray_style, pulse, app.theme, size);
+        let pixels = (e.drawn.as_ref() != Some(&key)).then(|| {
+            let p = pulse as f32 / PULSE_STEPS as f32;
+            ui::tray_icon(size as usize, kind, key.1.as_deref(), state, app.tray_style, p, &t)
+        });
         e.drawn = Some(key);
 
         let tip = if !app.have_readings {
@@ -505,6 +521,32 @@ fn update_tray(app: &mut App) {
         e.icon.set(pixels.as_deref().map(|p| (p, size)), &clamp_tip(tip));
     }
     app.trays = trays;
+
+    // Pulse while something charges (and Windows' animation effects are on).
+    let pulse = any_charging && animate;
+    if pulse != app.pulsing {
+        app.pulsing = pulse;
+        unsafe {
+            if pulse {
+                SetTimer(app.hwnd, PULSE_TIMER, 100, None);
+            } else {
+                KillTimer(app.hwnd, PULSE_TIMER);
+                app.pulse = PULSE_STEPS;
+            }
+        }
+    }
+}
+
+/// Advances the charging pulse: a cosine from bright to dim and back every PULSE_MS,
+/// quantised so icons are only redrawn when the step changes.
+fn pulse_tick(app: &mut App) {
+    let t = (unsafe { GetTickCount64() } % PULSE_MS) as f32 / PULSE_MS as f32;
+    let p = 0.5 + 0.5 * (t * std::f32::consts::TAU).cos();
+    let step = (p * PULSE_STEPS as f32).round() as u8;
+    if step != app.pulse {
+        app.pulse = step;
+        update_tray(app);
+    }
 }
 
 // --------------------------------------------------------------- flyout ---
@@ -1378,9 +1420,9 @@ fn check_alerts(a: &mut App) {
             Alert::Full => tr.alert_full,
         };
         let title = format!("{}: {}%", r.name, st.level);
-        let big = ui::tray_icon(64, Some(r.kind), Some(&r.name), Some(st), a.tray_style, &toast_theme);
+        let big = ui::tray_icon(64, Some(r.kind), Some(&r.name), Some(st), a.tray_style, 1.0, &toast_theme);
         if !toast::show(a.hwnd, &r.name, &title, body, (&big, 64), kind != Alert::Full) {
-            let px = ui::tray_icon(size as usize, Some(r.kind), Some(&r.name), Some(st), a.tray_style, &t);
+            let px = ui::tray_icon(size as usize, Some(r.kind), Some(&r.name), Some(st), a.tray_style, 1.0, &t);
             icon.icon.balloon(&title, body, Some((&px, size)));
         }
     }
@@ -1542,6 +1584,10 @@ unsafe extern "system" fn app_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 }
                 return 1;
             }
+            WM_TIMER if wparam == PULSE_TIMER => {
+                with_app(pulse_tick);
+                return 0;
+            }
             WM_TIMER if wparam == DEVCHANGE_TIMER => {
                 KillTimer(hwnd, DEVCHANGE_TIMER);
                 request_refresh(false);
@@ -1702,6 +1748,8 @@ fn main() {
             alert_levels: load_alert_levels(),
             startup: startup_enabled(),
             tray_style: load_tray_style(),
+            pulse: PULSE_STEPS,
+            pulsing: false,
             alerted: Default::default(),
             remind: Default::default(),
             full_alerts: load_list("FullAlerts"),

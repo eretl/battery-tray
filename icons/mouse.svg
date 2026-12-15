@@ -5,12 +5,30 @@
     <mask id="outline">
       <rect x="0" y="0" width="16" height="16" fill="white"/>
       <rect class="inset" x="1.5" y="1" width="13" height="14" rx="6" fill="black"/>
+      <!-- Room for the charging bolt. -->
+      <g class="charging"><rect x="4.4" y="0" width="7.2" height="6.4" fill="black"/></g>
     </mask>
     <!-- Where the percentage goes. -->
     <rect id="number" x="2.5" y="6.3" width="11" height="7.4"/>
+    <rect id="number-charging" x="2.5" y="7" width="11" height="7"/>
   </defs>
-  <rect x="0.5" y="0" width="15" height="16" rx="7" mask="url(#outline)"/>
-  <!-- Scroll wheel; while charging a bolt takes its place. -->
-  <g class="idle"><rect x="7.5" y="2" width="1" height="3" rx="0.5"/></g>
-  <g class="charging"><polygon points="8.48,1.3 6.2,3.968 7.8,3.968 7.44,5.9 9.8,3.14 8.2,3.14"/></g>
+  <!-- The number style. -->
+  <g class="number">
+    <rect x="0.5" y="0" width="15" height="16" rx="7" mask="url(#outline)"/>
+    <!-- Scroll wheel; while charging a bolt takes its place. -->
+    <g class="idle"><rect x="7.5" y="2" width="1" height="3" rx="0.5"/></g>
+    <g class="charging"><polygon points="9.24,0 5.086,3.96 7.504,3.96 6.76,6.6 10.914,2.508 8.496,2.508"/></g>
+  </g>
+  <!-- Inside the ring style's ring: a filled silhouette, readable at 10 px. -->
+  <g class="ring">
+    <g class="idle">
+      <mask id="ring-cut">
+        <rect width="16" height="16" fill="white"/>
+        <rect x="7.1" y="2.5" width="1.8" height="4.5" rx="0.9" fill="black"/>
+      </mask>
+      <rect x="3" y="0.5" width="10" height="15" rx="5" mask="url(#ring-cut)"/>
+    </g>
+    <!-- While charging: a large bolt instead of the device. -->
+    <g class="charging"><polygon points="9.92,0.5 3.488,9.5 7.232,9.5 6.08,15.5 12.512,6.2 8.768,6.2"/></g>
+  </g>
 </svg>

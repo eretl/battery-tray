@@ -6,14 +6,27 @@
       <rect x="0" y="0" width="16" height="16" fill="white"/>
       <rect class="inset" x="1" y="1" width="14" height="18" rx="7" fill="black"/>
       <rect x="0" y="9.5" width="16" height="7" fill="black"/>
-      <g class="charging"><rect x="12.6" y="8.5" width="3.4" height="7.5" fill="black"/></g>
+      <g class="charging"><rect x="11.2" y="7.6" width="4.8" height="8.4" fill="black"/></g>
     </mask>
     <rect id="number" x="2.6" y="2.6" width="10.8" height="13.4"/>
-    <rect id="number-charging" x="2.6" y="2.6" width="10.2" height="13.4"/>
+    <rect id="number-charging" x="2.6" y="2.6" width="8.8" height="13.4"/>
   </defs>
-  <rect x="0" y="0" width="16" height="20" rx="8" mask="url(#band)"/>
-  <!-- Ear cups; while charging a bolt replaces the right one. -->
-  <rect x="0" y="9" width="2.4" height="7" rx="1"/>
-  <g class="idle"><rect x="13.6" y="9" width="2.4" height="7" rx="1"/></g>
-  <g class="charging"><polygon points="14.632,8.8 12.58,12.976 14.02,12.976 13.696,16 15.82,11.68 14.38,11.68"/></g>
+  <!-- The number style. -->
+  <g class="number">
+    <rect x="0" y="0" width="16" height="20" rx="8" mask="url(#band)"/>
+    <!-- Ear cups; while charging a bolt replaces the right one. -->
+    <rect x="0" y="9" width="2.4" height="7" rx="1"/>
+    <g class="idle"><rect x="13.6" y="9" width="2.4" height="7" rx="1"/></g>
+    <g class="charging"><polygon points="14.56,7.6 11.344,12.64 13.216,12.64 12.64,16 15.856,10.792 13.984,10.792"/></g>
+  </g>
+  <!-- Inside the ring style's ring: a filled silhouette, readable at 10 px. -->
+  <g class="ring">
+    <g class="idle">
+      <path d="M2.6 10 V8.5 a5.4 5.4 0 0 1 10.8 0 V10" fill="none" stroke="white" stroke-width="2.2"/>
+      <rect x="0.5" y="8.5" width="4.5" height="7" rx="1.5"/>
+      <rect x="11" y="8.5" width="4.5" height="7" rx="1.5"/>
+    </g>
+    <!-- While charging: a large bolt instead of the device. -->
+    <g class="charging"><polygon points="9.92,0.5 3.488,9.5 7.232,9.5 6.08,15.5 12.512,6.2 8.768,6.2"/></g>
+  </g>
 </svg>
