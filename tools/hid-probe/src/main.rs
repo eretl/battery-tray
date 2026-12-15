@@ -6,11 +6,14 @@ use std::time::{Duration, Instant};
 
 use hidapi::{DeviceInfo, HidApi, HidDevice};
 
+mod windevices;
+
 const USAGE: &str = "\
 hid-probe: find out how a HID device reports its battery.
 
 Usage:
-  hid-probe                          List all HID devices.
+  hid-probe                          List all HID devices, then every other USB device
+                                     and the paired Bluetooth devices.
   hid-probe <VID>[:<PID>]            List the device's collections and record their
                                      input reports.
   hid-probe <VID>:<PID> --send <N> <bytes>
@@ -135,6 +138,7 @@ fn list_all(api: &HidApi, out: &mut String) {
     );
 }
 
+
 /// Records input reports from all `devs` for `secs` seconds: the first 6 of each kind
 /// (collection, report ID, third byte), with a count of the rest.
 fn record(devs: &[(usize, HidDevice)], secs: u64, out: &mut String) {
@@ -202,6 +206,8 @@ fn run(a: &Args) -> String {
     };
     let Some(vid) = a.vid else {
         list_all(&api, &mut out);
+        let hid: Vec<(u16, u16)> = api.device_list().map(|d| (d.vendor_id(), d.product_id())).collect();
+        windevices::list(&hid, &mut out);
         return out;
     };
     let mut infos: Vec<DeviceInfo> = api

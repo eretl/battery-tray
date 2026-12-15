@@ -32,7 +32,8 @@ hid-probe
 ```
 
 (Double-clicking the exe does the same and keeps the window open.) It lists every HID
-device by vendor and product ID, with its collections:
+device by vendor and product ID, with its collections, then every other USB device and
+the paired Bluetooth devices (below). First the HID devices:
 
 ```
 1038:229E  SteelSeries Arctis Nova 7X Gen 2
@@ -48,6 +49,24 @@ A **vendor-specific** collection (usage page FF00 or higher) is where a device t
 its maker's software, and that's where the battery level usually is. A device with only
 standard collections (keyboard, mouse, consumer controls), like the C542 receiver above,
 usually can't report its battery to the PC.
+
+Then every USB device Windows has, with its product name and device class. A device
+marked `HID` has collections in the list above. One without them (a webcam, or a dongle
+with its own driver) can't be probed further, but its IDs still help in an issue:
+
+```
+046D:0892  HD Pro Webcam C920  [USB]
+046D:C53F  USB Receiver (LIGHTSPEED Receiver)  [USB]  <- HID: collections above
+```
+
+Last, the paired Bluetooth devices, with the battery level Windows knows. Those with a
+level already show in Battery Tray. They're listed while Bluetooth is off too, with the
+last level Windows knew:
+
+```
+Xbox Wireless Controller  (LE)  connected  battery 82%
+JBL Flip Essential 2  (Classic)  not connected  no battery level from Windows
+```
 
 Unplug the device and run it again if you're not sure which entry is yours. Device
 Manager also shows the IDs: the device's Properties → Details → Hardware Ids

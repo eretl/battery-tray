@@ -1,6 +1,6 @@
 [package]
 name = "hid-probe"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2024"
 description = "Lists HID devices and records their reports, to add battery support for new devices to Battery Tray."
 publish = false
