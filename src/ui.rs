@@ -818,8 +818,9 @@ impl Targets<'_> {
     }
 }
 
-/// Draws a list of `n` items through a scrolling viewport at `y0` on `c`: `item(i, canvas,
-/// y, targets)` draws item `i` at `y` of a full-height list canvas. Returns the max scroll.
+/// Draws a list of items (logical `heights`) through a scrolling viewport `view` high at
+/// `y0` on `c`: `item(i, canvas, y, targets)` draws item `i` at `y` of a full-height list
+/// canvas. Returns the max scroll and the viewport's band (physical px).
 fn scroll_list(
     c: &mut Canvas,
     s: f32,

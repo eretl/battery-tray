@@ -1287,7 +1287,8 @@ fn check_alerts(a: &mut App) {
         }
         let level = alert_level(a, &r.name);
         if st.charging || level == 0 || st.level > level + 5 {
-            if a.alerted.remove(&r.name).is_some() || a.remind.remove(&r.name).is_some() {
+            // `|`, not `||`: both entries must go.
+            if a.alerted.remove(&r.name).is_some() | a.remind.remove(&r.name).is_some() {
                 toast::remove(&r.name); // charging (or alerts off): the alert is over
             }
             continue;
@@ -1387,7 +1388,8 @@ unsafe extern "system" fn app_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                         with_app(|a| a.remind.insert(name, Instant::now() + Duration::from_secs(30 * 60)));
                     }
                     _ => {
-                        let uid = with_app(|a| a.trays.first().map(|t| t.icon.uid)).flatten();
+                        // Open the flyout (toggle_flyout would close an open one).
+                        let uid = with_app(|a| a.trays.first().filter(|_| a.flyout.is_null()).map(|t| t.icon.uid)).flatten();
                         if let Some(uid) = uid {
                             SetForegroundWindow(hwnd); // allowed: the user just clicked our toast
                             toggle_flyout(uid, false);
