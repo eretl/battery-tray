@@ -68,16 +68,17 @@ fn json_strings<'a>(json: &'a str, key: &str) -> Vec<&'a str> {
     let mut rest = json;
     while let Some(i) = rest.find(&pat) {
         rest = &rest[i + pat.len()..];
-        let after = rest.trim_start();
-        let Some(after) = after.strip_prefix(':') else { continue };
-        let after = after.trim_start();
-        if let Some(v) = after.strip_prefix('"') {
-            if let Some(end) = v.find('"') {
-                out.push(&v[..end]);
-            }
+        if let Some(v) = string_value(rest) {
+            out.push(v);
         }
     }
     out
+}
+
+/// The string value right after a key (`: "value"`), if the value is a string.
+fn string_value(after_key: &str) -> Option<&str> {
+    let v = after_key.trim_start().strip_prefix(':')?.trim_start().strip_prefix('"')?;
+    Some(&v[..v.find('"')?])
 }
 
 /// "sha256:<64 hex digits>" → the digest.
@@ -106,7 +107,9 @@ fn parse_assets(json: &str, repo: &str) -> Vec<Asset> {
     while let Some(i) = json[from..].find(key).map(|i| i + from) {
         let before = &json[from..i];
         let digests = json_strings(before, "digest");
-        let url = json_strings(&json[i..], "browser_download_url").first().copied();
+        // Only this URL's value: scanning the rest of the text for every asset would make
+        // parsing quadratic in the number of assets.
+        let url = string_value(&json[i + key.len()..]);
         from = i + key.len();
         let (Some(url), [digest]) = (url, digests.as_slice()) else { continue };
         if let (true, Some(sha256)) = (url.starts_with(&prefix), parse_digest(digest)) {
@@ -374,7 +377,10 @@ mod tests {
             })
             .min()
             .unwrap();
-        assert!(best < std::time::Duration::from_millis(5), "200-asset release took {best:?}");
+        if std::env::var_os("PERF_REPORT").is_some() {
+            eprintln!("PERF 200-asset release: {best:?}");
+        }
+        assert!(best < std::time::Duration::from_millis(1), "200-asset release took {best:?}");
     }
 
     /// Hashing the installer (about 2.5 MB) before running it must not stall the update.

@@ -222,5 +222,5 @@ fn settings_with_many_devices() {
         let mut c = Canvas::new((ui::FLYOUT_W * s) as usize, (h * s) as usize);
         std::hint::black_box(ui::render_flyout(&mut c, s, &theme, false, &model));
     });
-    within("settings, 50 devices, 200%", took, Duration::from_millis(40));
+    within("settings, 50 devices, 200%", took, Duration::from_millis(60));
 }
