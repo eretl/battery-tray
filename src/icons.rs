@@ -147,8 +147,8 @@ impl Icon {
     fn draw(&self, n: usize, charging: bool, skip_charging: bool, ring: bool) -> Vec<f32> {
         let (s, ox, oy) = self.transform(n);
         let ring = ring && self.has_ring;
-        let ctx = Ctx { n, s, ox, oy, charging, skip_charging, ring, root: &self.root };
-        ctx.node(&self.root, &Style::default(), false).a
+        let ctx = Ctx { n, s, ox, oy, charging, skip_charging, ring, root: &self.root, drawn: Default::default() };
+        ctx.node(&self.root, &Style::default(), false, 0).a
     }
 }
 
@@ -187,6 +187,14 @@ impl Node {
 }
 
 /// Minimal XML: elements and attributes; text, comments, `<?…?>` and `<!…>` are skipped.
+/// Deepest element nesting accepted in an icon file. Real icons use 3–4 levels; the limit
+/// keeps a hostile file from overflowing the stack in the recursive walks (find_id,
+/// drawing, drop).
+const MAX_DEPTH: usize = 32;
+/// Most elements drawn for one icon, masks counted each time they are used: a mask can
+/// contain an element using that same mask, which would otherwise recurse forever.
+const MAX_DRAWN: u32 = 4096;
+
 fn parse_xml(text: &str) -> Option<Node> {
     let mut stack: Vec<Node> = vec![Node::default()];
     let mut rest = text;
@@ -232,6 +240,9 @@ fn parse_xml(text: &str) -> Option<Node> {
         if self_closing {
             stack.last_mut()?.children.push(node);
         } else {
+            if stack.len() > MAX_DEPTH {
+                return None;
+            }
             stack.push(node);
         }
     }
@@ -662,12 +673,19 @@ struct Ctx<'a> {
     /// Draw `class="ring"` elements and leave out `class="number"` ones (else the reverse).
     ring: bool,
     root: &'a Node,
+    /// Elements drawn so far (see `MAX_DRAWN`).
+    drawn: std::cell::Cell<u32>,
 }
 
 impl Ctx<'_> {
     /// Renders `node` and its children. `in_mask`: inside a `<mask>`, where colours count.
-    fn node(&self, node: &Node, parent: &Style, in_mask: bool) -> Layer {
+    /// `depth`: how many elements (masks included) deep this one is drawn.
+    fn node(&self, node: &Node, parent: &Style, in_mask: bool, depth: u32) -> Layer {
         let mut out = Layer::new(self.n);
+        self.drawn.set(self.drawn.get() + 1);
+        if depth as usize > 2 * MAX_DEPTH || self.drawn.get() > MAX_DRAWN {
+            return out; // a mask that uses itself, or an absurdly large file
+        }
         let class = |c: &str| node.attr("class").is_some_and(|v| v.split_whitespace().any(|t| t == c));
         if (class("idle") && self.charging)
             || (class("charging") && (!self.charging || self.skip_charging))
@@ -695,7 +713,7 @@ impl Ctx<'_> {
         match node.name.as_str() {
             "svg" | "g" | "a" => {
                 for c in &node.children {
-                    let l = self.node(c, &st, in_mask);
+                    let l = self.node(c, &st, in_mask, depth + 1);
                     out.over(&l);
                 }
             }
@@ -729,7 +747,7 @@ impl Ctx<'_> {
                 // Luminance mask: white keeps, black removes.
                 let mut mask = Layer::new(self.n);
                 for c in &m.children {
-                    mask.over(&self.node(c, &Style::default(), true));
+                    mask.over(&self.node(c, &Style::default(), true, depth + 1));
                 }
                 out.scale(&mask.v);
             }
@@ -848,6 +866,19 @@ mod tests {
             assert_ne!(icon.render_pulse(10, false, 1.0, true), icon.render(10, false), "{name}.svg ring drawing not used");
             assert_ne!(icon.render_pulse(16, true, 0.0, false), icon.render(16, true), "{name}.svg doesn't pulse");
         }
+    }
+
+    #[test]
+    fn hostile_files_cannot_crash_the_app() {
+        // A mask containing an element that uses the same mask: would recurse forever.
+        let cycle = r##"<svg viewBox="0 0 24 24" data-glyph="E700"><mask id="m"><rect width="24" height="24" fill="#fff" mask="url(#m)"/></mask><rect width="24" height="24" mask="url(#m)"/></svg>"##;
+        let icon = Icon::parse(cycle).expect("parses");
+        let _ = icon.render(24, false); // returns instead of overflowing the stack
+        // Nesting deeper than any icon needs is refused, not walked recursively.
+        let deep = format!(r#"<svg viewBox="0 0 24 24">{}<rect width="1" height="1"/>{}</svg>"#, "<g>".repeat(100_000), "</g>".repeat(100_000));
+        assert!(Icon::parse(&deep).is_none());
+        let fine = format!(r#"<svg viewBox="0 0 24 24">{}<rect width="9" height="9"/>{}</svg>"#, "<g>".repeat(10), "</g>".repeat(10));
+        assert!(Icon::parse(&fine).is_some_and(|i| i.render(24, false).iter().sum::<f32>() > 0.0));
     }
 
     #[test]

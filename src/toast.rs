@@ -25,6 +25,8 @@ const GROUP: &str = "battery";
 pub const WM_APP_TOAST: u32 = WM_APP + 6;
 pub const OPEN: usize = 1;
 pub const SNOOZE: usize = 2;
+/// Toast button clicks for the UI thread: (`SNOOZE` or `OPEN`, device). See `Mailbox`.
+pub static ACTIVATED: crate::Mailbox<(usize, String)> = crate::Mailbox::new();
 
 thread_local! {
     /// Shown toasts by device, kept alive so their Activated handlers stay registered.
@@ -181,8 +183,8 @@ pub fn show(hwnd: HWND, device: &str, title: &str, body: &str, icon: (&[u8], usi
                 .map_or(String::new(), |s| s.to_string_lossy());
             let action = if what == "snooze" { SNOOZE } else { OPEN };
             debug_log!("toast activated: {what:?}");
-            let lparam = Box::into_raw(Box::new(name.clone())) as isize;
-            unsafe { PostMessageW(hwnd as HWND, WM_APP_TOAST, action, lparam) };
+            ACTIVATED.put((action, name.clone()));
+            unsafe { PostMessageW(hwnd as HWND, WM_APP_TOAST, 0, 0) };
             Ok(())
         }))?;
         ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(AUMID))?.Show(&toast)?;

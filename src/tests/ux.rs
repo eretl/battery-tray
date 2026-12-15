@@ -253,7 +253,7 @@ fn settings_view() {
             Status::Failed,
             Status::InstallFailed,
             Status::Downloading,
-            Status::Available(Release { version: "10.20.30".into(), setup_url: None, exe_url: None }),
+            Status::Available(Release { version: "10.20.30".into(), setup: None, exe: None }),
         ]
     };
     let mut cases = Vec::new();

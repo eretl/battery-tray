@@ -77,6 +77,29 @@ pub fn providers() -> Vec<Box<dyn Provider>> {
 
 /// Polls every add-in.
 pub fn poll_all(providers: &mut [Box<dyn Provider>], live: bool) -> Vec<Reading> {
-    providers.iter_mut().flat_map(|p| p.poll(live)).collect()
+    providers
+        .iter_mut()
+        .flat_map(|p| p.poll(live))
+        .map(|r| Reading { name: clean_name(&r.name), ..r })
+        .collect()
+}
+
+/// A device name safe to show and to store. Names come from the devices themselves (a
+/// Bluetooth device can call itself anything), and they are keys in tab- and
+/// line-separated files and registry lists (history, pinned, alert levels): control
+/// characters (tabs, line breaks, NUL…) become spaces, runs of spaces one space, and the
+/// length is capped.
+pub fn clean_name(name: &str) -> String {
+    let mut out = String::new();
+    for c in name.chars().map(|c| if c.is_control() { ' ' } else { c }) {
+        if !(c == ' ' && (out.is_empty() || out.ends_with(' '))) {
+            out.push(c);
+        }
+    }
+    let mut out = out.trim_end().chars().take(100).collect::<String>();
+    if out.is_empty() {
+        out = "?".into();
+    }
+    out
 }
 

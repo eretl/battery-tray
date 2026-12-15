@@ -22,9 +22,17 @@ pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
 #[derive(Clone, Debug, PartialEq)]
 pub struct Release {
     pub version: String,
-    /// The setup and the bare exe, when the release has them.
-    pub setup_url: Option<String>,
-    pub exe_url: Option<String>,
+    /// The setup and the bare exe, when the release has them (with their digests).
+    pub setup: Option<Asset>,
+    pub exe: Option<Asset>,
+}
+
+/// A release file: where to download it, and the SHA-256 GitHub computed when it was
+/// uploaded (the `digest` of the asset in the release JSON).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Asset {
+    pub url: String,
+    pub sha256: [u8; 32],
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -72,11 +80,82 @@ fn json_strings<'a>(json: &'a str, key: &str) -> Vec<&'a str> {
     out
 }
 
-fn parse_release(json: &str) -> Option<Release> {
+/// "sha256:<64 hex digits>" → the digest.
+fn parse_digest(s: &str) -> Option<[u8; 32]> {
+    let hex = s.strip_prefix("sha256:")?.as_bytes();
+    if hex.len() != 64 {
+        return None;
+    }
+    let nib = |c: u8| (c as char).to_digit(16).map(|d| d as u8);
+    let mut out = [0u8; 32];
+    for (i, b) in out.iter_mut().enumerate() {
+        *b = nib(hex[2 * i])? << 4 | nib(hex[2 * i + 1])?;
+    }
+    Some(out)
+}
+
+/// The release's files. Each asset's `digest` precedes its `browser_download_url`, the
+/// last field of the asset object, so a URL's digest is the one `"digest"` between it and
+/// the previous URL. Only files from this repository's own releases are accepted; a file
+/// without a digest is left out (and so never installed).
+fn parse_assets(json: &str, repo: &str) -> Vec<Asset> {
+    let key = "\"browser_download_url\"";
+    let prefix = format!("https://github.com/{repo}/releases/download/");
+    let mut out = Vec::new();
+    let mut from = 0;
+    while let Some(i) = json[from..].find(key).map(|i| i + from) {
+        let before = &json[from..i];
+        let digests = json_strings(before, "digest");
+        let url = json_strings(&json[i..], "browser_download_url").first().copied();
+        from = i + key.len();
+        let (Some(url), [digest]) = (url, digests.as_slice()) else { continue };
+        if let (true, Some(sha256)) = (url.starts_with(&prefix), parse_digest(digest)) {
+            out.push(Asset { url: url.to_string(), sha256 });
+        }
+    }
+    out
+}
+
+fn parse_release(json: &str, repo: &str) -> Option<Release> {
     let version = json_strings(json, "tag_name").first()?.trim_start_matches(['v', 'V']).to_string();
-    let urls = json_strings(json, "browser_download_url");
-    let find = |suffix: &str| urls.iter().find(|u| u.to_ascii_lowercase().ends_with(suffix)).map(|u| u.to_string());
-    Some(Release { version, setup_url: find("-setup.exe"), exe_url: find("/batterytray.exe") })
+    let assets = parse_assets(json, repo);
+    let find = |suffix: &str| assets.iter().find(|a| a.url.to_ascii_lowercase().ends_with(suffix)).cloned();
+    Some(Release { version, setup: find("-setup.exe"), exe: find("/batterytray.exe") })
+}
+
+/// SHA-256 of `data` (Windows CNG).
+pub fn sha256(data: &[u8]) -> [u8; 32] {
+    use windows_sys::Win32::Security::Cryptography::{BCRYPT_SHA256_ALG_HANDLE, BCryptHash};
+    let mut out = [0u8; 32];
+    // Over 4 GB is not possible here (downloads are capped at 64 MB).
+    let status = unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, null_mut(), 0, data.as_ptr(), data.len() as u32, out.as_mut_ptr(), 32) };
+    assert!(status == 0, "BCryptHash failed: {status:#x}");
+    out
+}
+
+/// Downloads an asset and checks it against its digest.
+fn download(a: &Asset) -> Result<Vec<u8>, ()> {
+    let data = get(&a.url, 64 << 20).ok_or(())?;
+    if sha256(&data) != a.sha256 {
+        return Err(()); // corrupted or not the file that was published
+    }
+    Ok(data)
+}
+
+/// Opens `path` for reading so that no one else can change, replace or delete it while
+/// the handle is open, and checks that it holds exactly the published file. Held while
+/// the file is started, so what runs is what was checked.
+fn open_verified(path: &Path, sha: &[u8; 32]) -> Result<std::fs::File, ()> {
+    use std::io::Read;
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+    let mut f = std::fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_READ).open(path).map_err(|_| ())?;
+    let mut data = Vec::new();
+    f.read_to_end(&mut data).map_err(|_| ())?;
+    if sha256(&data) != *sha {
+        return Err(());
+    }
+    Ok(f)
 }
 
 /// GET over HTTPS; follows redirects (release assets redirect to a CDN).
@@ -163,7 +242,7 @@ pub fn check() -> Status {
     let repo = repo();
     let url = format!("https://api.github.com/repos/{repo}/releases/latest");
     match fetch(&url, 1 << 20) {
-        Ok(body) => match parse_release(&String::from_utf8_lossy(&body)) {
+        Ok(body) => match parse_release(&String::from_utf8_lossy(&body), &repo) {
             Some(r) if is_newer(&r.version, CURRENT) => Status::Available(r),
             Some(_) => Status::UpToDate,
             None => Status::Failed,
@@ -205,21 +284,32 @@ pub fn install(r: &Release) -> Result<(), ()> {
         };
         if r as usize > 32 { Ok(()) } else { Err(()) }
     };
-    match (&r.setup_url, &r.exe_url) {
-        (Some(url), _) if is_installed() || r.exe_url.is_none() => {
-            let data = get(url, 64 << 20).ok_or(())?;
-            let path = std::env::temp_dir().join(format!("BatteryTray-{}-setup.exe", r.version));
-            std::fs::write(&path, data).map_err(|_| ())?;
+    match (&r.setup, &r.exe) {
+        (Some(setup), _) if is_installed() || r.exe.is_none() => {
+            let data = download(setup)?;
+            // A new file with a name no one can have prepared (create_new fails on an
+            // existing one), checked again through a handle that keeps it unchanged
+            // until the setup is running.
+            let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+            let name = format!("BatteryTray-{}-setup-{}-{stamp}.exe", r.version, std::process::id());
+            let path = std::env::temp_dir().join(name);
+            let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&path).map_err(|_| ())?;
+            std::io::Write::write_all(&mut f, &data).map_err(|_| ())?;
+            drop(f);
+            let _lock = open_verified(&path, &setup.sha256)?;
             // Silent upgrade in place; /UPDATE=1 makes the setup start the app again.
             run(&path, "/SILENT /SP- /SUPPRESSMSGBOXES /NOCANCEL /UPDATE=1")
         }
-        (_, Some(url)) => {
-            let data = get(url, 64 << 20).ok_or(())?;
+        (_, Some(asset)) => {
+            let data = download(asset)?;
             if data.len() < 64 * 1024 || &data[..2] != b"MZ" {
                 return Err(()); // not an exe
             }
             let new = exe.with_extension("exe.new");
-            std::fs::write(&new, data).map_err(|_| ())?;
+            let _ = std::fs::remove_file(&new);
+            let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&new).map_err(|_| ())?;
+            std::io::Write::write_all(&mut f, &data).map_err(|_| ())?;
+            drop(f);
             let old = old_path(&exe);
             let _ = std::fs::remove_file(&old);
             // A running exe can be renamed, not overwritten.
@@ -228,6 +318,12 @@ pub fn install(r: &Release) -> Result<(), ()> {
                 let _ = std::fs::rename(&old, &exe);
                 return Err(());
             }
+            let Ok(_lock) = open_verified(&exe, &asset.sha256) else {
+                // Changed between writing and starting: put the running version back.
+                let _ = std::fs::remove_file(&exe);
+                let _ = std::fs::rename(&old, &exe);
+                return Err(());
+            };
             run(&exe, "--updated")
         }
         _ => Err(()),
@@ -248,16 +344,70 @@ mod tests {
         assert!(!is_newer("nightly", "1.0.0"));
     }
 
+    const D1: &str = "sha256:1b73471805e182f86b1d279f022d49de36e7108f8d261e2bd29a91eaa900bef2";
+    const D2: &str = "sha256:529ebb2de62e4e8491187df533482e4bbb3b47980ee4a96aa6da49ab18e3c598";
+
+    /// The shape of GitHub's release JSON: the digest before the URL, the URL last.
+    fn asset(name: &str, digest: Option<&str>, url: &str) -> String {
+        let digest = digest.map_or("null".to_string(), |d| format!("\"{d}\""));
+        format!(r#"{{"name":"{name}","uploader":{{"login":"o","id":1}},"size":10,"digest":{digest},"download_count":0,"browser_download_url":"{url}"}}"#)
+    }
+
+    fn release(assets: &[String]) -> String {
+        format!(r#"{{"url":"x","tag_name": "v1.2.0","name":"1.2.0","assets":[{}]}}"#, assets.join(","))
+    }
+
     #[test]
     fn release_json() {
-        let json = r#"{"url":"x","tag_name": "v1.2.0","name":"1.2.0","assets":[
-            {"name":"BatteryTray-1.2.0-portable.zip","browser_download_url":"https://github.com/o/r/releases/download/v1.2.0/BatteryTray-1.2.0-portable.zip"},
-            {"name":"BatteryTray-1.2.0-setup.exe","browser_download_url":"https://github.com/o/r/releases/download/v1.2.0/BatteryTray-1.2.0-setup.exe"},
-            {"name":"BatteryTray.exe","browser_download_url":"https://github.com/o/r/releases/download/v1.2.0/BatteryTray.exe"}]}"#;
-        let r = parse_release(json).unwrap();
+        let json = release(&[
+            asset("BatteryTray-1.2.0-portable.zip", Some(D2), "https://github.com/o/r/releases/download/v1.2.0/BatteryTray-1.2.0-portable.zip"),
+            asset("BatteryTray-1.2.0-setup.exe", Some(D1), "https://github.com/o/r/releases/download/v1.2.0/BatteryTray-1.2.0-setup.exe"),
+            asset("BatteryTray.exe", Some(D2), "https://github.com/o/r/releases/download/v1.2.0/BatteryTray.exe"),
+        ]);
+        let r = parse_release(&json, "o/r").unwrap();
         assert_eq!(r.version, "1.2.0");
-        assert!(r.setup_url.unwrap().ends_with("-setup.exe"));
-        assert!(r.exe_url.unwrap().ends_with("/BatteryTray.exe"));
+        let setup = r.setup.unwrap();
+        assert!(setup.url.ends_with("-setup.exe"));
+        assert_eq!(setup.sha256, parse_digest(D1).unwrap());
+        assert_eq!(setup.sha256[..3], [0x1b, 0x73, 0x47]);
+        let exe = r.exe.unwrap();
+        assert!(exe.url.ends_with("/BatteryTray.exe"));
+        assert_eq!(exe.sha256, parse_digest(D2).unwrap());
+    }
+
+    #[test]
+    fn files_without_digest_or_from_elsewhere_are_never_installed() {
+        let json = release(&[
+            asset("BatteryTray-1.2.0-setup.exe", None, "https://github.com/o/r/releases/download/v1.2.0/BatteryTray-1.2.0-setup.exe"),
+            asset("BatteryTray.exe", Some(D2), "https://example.com/o/r/releases/download/v1.2.0/BatteryTray.exe"),
+        ]);
+        let r = parse_release(&json, "o/r").unwrap();
+        assert_eq!((r.setup, r.exe), (None, None));
+        // Another repository's release is not ours either.
+        let json = release(&[asset("BatteryTray.exe", Some(D2), "https://github.com/x/r/releases/download/v1/BatteryTray.exe")]);
+        assert_eq!(parse_release(&json, "o/r").unwrap().exe, None);
+        assert_eq!(parse_digest("sha256:12"), None);
+        assert_eq!(parse_digest("md5:1b73471805e182f86b1d279f022d49de36e7108f8d261e2bd29a91eaa900bef2"), None);
+    }
+
+    #[test]
+    fn sha256_matches_the_standard() {
+        let hex = |d: [u8; 32]| d.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        assert_eq!(hex(sha256(b"abc")), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        assert_eq!(hex(sha256(b"")), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+    }
+
+    #[test]
+    fn a_verified_file_cannot_be_changed_while_held() {
+        let path = std::env::temp_dir().join(format!("bt-verify-{}.bin", std::process::id()));
+        std::fs::write(&path, b"published").unwrap();
+        assert!(open_verified(&path, &sha256(b"other")).is_err());
+        let lock = open_verified(&path, &sha256(b"published")).unwrap();
+        assert!(std::fs::write(&path, b"swapped").is_err(), "writable while held");
+        assert!(std::fs::remove_file(&path).is_err(), "deletable while held");
+        assert!(std::fs::read(&path).is_ok(), "the setup must still be able to read it");
+        drop(lock);
+        std::fs::remove_file(&path).unwrap();
     }
 
     #[test]

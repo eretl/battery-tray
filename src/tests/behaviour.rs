@@ -3,6 +3,7 @@
 use std::time::{Duration, Instant};
 
 use super::{dev, offline};
+use crate::devices::clean_name;
 use crate::alerts::{Alert, Alerts, Outcome, SNOOZE};
 use crate::{Kind, clamp_tip, describe, lowest_of, tray_keys};
 
@@ -207,4 +208,26 @@ fn non_latin_tooltips_are_not_cut_short() {
     let c = clamp_tip(tip);
     assert!(utf16_len(&c) <= 127);
     assert!(utf16_len(&c) >= 100, "uses the space Windows allows ({} of 127)", utf16_len(&c));
+}
+
+#[test]
+fn device_names_cannot_break_stored_lists() {
+    // Names are keys in tab- and line-separated files and registry lists.
+    assert_eq!(clean_name("Evil\tPad\n1700000000\tG305\t5\t0"), "Evil Pad 1700000000 G305 5 0");
+    assert_eq!(clean_name("  Xbox\r\n Controller\0 "), "Xbox Controller");
+    assert_eq!(clean_name("\n\t"), "?");
+    assert_eq!(clean_name("无线耳机 Pro"), "无线耳机 Pro");
+    assert_eq!(clean_name(&"W".repeat(500)).chars().count(), 100);
+}
+
+#[test]
+fn forged_window_messages_carry_nothing() {
+    // Another program can post our message ids; with no payload put, nothing is taken.
+    let m: crate::Mailbox<String> = crate::Mailbox::new();
+    assert_eq!(m.take(), None);
+    m.put("G305".into());
+    m.put("Xbox".into());
+    assert_eq!(m.take().as_deref(), Some("G305"));
+    assert_eq!(m.take().as_deref(), Some("Xbox"));
+    assert_eq!(m.take(), None);
 }

@@ -86,6 +86,31 @@ const CMD_SETTINGS: u32 = 3;
 static MSG_HWND: AtomicIsize = AtomicIsize::new(0);
 /// `--test-alert`: pretend the first device is at 9 % in the first readings.
 
+/// Data handed to the UI thread. The thread that has it puts it here and posts a message
+/// without payload; the window procedure takes it out. A pointer in `lparam` instead would
+/// let any program on the desktop post that message with an address of its choosing,
+/// which the app would then read as a box; a forged message now finds nothing to take.
+pub struct Mailbox<T>(std::sync::Mutex<std::collections::VecDeque<T>>);
+
+impl<T> Mailbox<T> {
+    pub const fn new() -> Self {
+        Self(std::sync::Mutex::new(std::collections::VecDeque::new()))
+    }
+
+    pub fn put(&self, v: T) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).push_back(v);
+    }
+
+    pub fn take(&self) -> Option<T> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).pop_front()
+    }
+}
+
+/// Readings from the poll worker (`WM_APP_READINGS`).
+static READINGS: Mailbox<Vec<Reading>> = Mailbox::new();
+/// Update check or install results (`WM_APP_UPDATE`); `None`: quit, the update runs.
+static UPDATES: Mailbox<Option<updater::Status>> = Mailbox::new();
+
 fn post(msg: u32, wparam: usize, lparam: isize) {
     let h = MSG_HWND.load(Ordering::SeqCst) as HWND;
     if !h.is_null() {
@@ -1024,14 +1049,14 @@ fn start_update() {
     with_app(|a| a.update = next);
     let hwnd = hwnd as usize;
     std::thread::spawn(move || {
-        let lparam = match status {
+        UPDATES.put(match status {
             updater::Status::Available(r) => match updater::install(&r) {
-                Ok(()) => 0,
-                Err(()) => Box::into_raw(Box::new(updater::Status::InstallFailed)) as isize,
+                Ok(()) => None,
+                Err(()) => Some(updater::Status::InstallFailed),
             },
-            _ => Box::into_raw(Box::new(updater::check())) as isize,
-        };
-        unsafe { PostMessageW(hwnd as HWND, WM_APP_UPDATE, 0, lparam) };
+            _ => Some(updater::check()),
+        });
+        unsafe { PostMessageW(hwnd as HWND, WM_APP_UPDATE, 0, 0) };
     });
 }
 
@@ -1544,7 +1569,7 @@ unsafe extern "system" fn app_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         }
         match msg {
             toast::WM_APP_TOAST => {
-                let name = *Box::from_raw(lparam as *mut String);
+                let Some((wparam, name)) = toast::ACTIVATED.take() else { return 0 };
                 match wparam {
                     toast::SNOOZE => {
                         with_app(|a| a.alerts.snooze(&name, Instant::now()));
@@ -1561,11 +1586,11 @@ unsafe extern "system" fn app_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 return 0;
             }
             WM_APP_UPDATE => {
-                if lparam == 0 {
+                let Some(status) = UPDATES.take() else { return 0 };
+                let Some(status) = status else {
                     PostQuitMessage(0); // the setup or the new exe takes over
                     return 0;
-                }
-                let status = *Box::from_raw(lparam as *mut updater::Status);
+                };
                 let flyout = with_app(|a| {
                     a.update = status;
                     a.flyout
@@ -1578,7 +1603,7 @@ unsafe extern "system" fn app_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             }
             WM_APP_READINGS => {
                 #[cfg_attr(not(feature = "dev"), allow(unused_mut))]
-                let mut readings = *Box::from_raw(lparam as *mut Vec<Reading>);
+                let Some(mut readings) = READINGS.take() else { return 0 };
                 #[cfg(feature = "dev")]
                 dev::fake_low_battery(&mut readings);
                 let first = with_app(|a| !a.have_readings).unwrap_or(false);
@@ -1802,8 +1827,8 @@ fn main() {
             if live {
                 last_live = Instant::now();
             }
-            let readings = Box::new(devices::poll_all(&mut providers, live));
-            post(WM_APP_READINGS, 0, Box::into_raw(readings) as isize);
+            READINGS.put(devices::poll_all(&mut providers, live));
+            post(WM_APP_READINGS, 0, 0);
             // Locked or display off: sleep until a refresh (sent when it's back).
             // Energy saver: poll less often.
             let saver = SAVER.load(Ordering::Relaxed);

@@ -91,8 +91,10 @@ impl Provider for Valve {
         let mut buf = [0u8; 65];
         while Instant::now() < end && channels.iter().any(|c| c.state.is_none()) {
             for c in channels.iter_mut().filter(|c| c.state.is_none()) {
+                // Bounded by the deadline too: a device that keeps sending other
+                // reports would otherwise keep this loop going forever.
                 while let Ok(n) = c.dev.read_timeout(&mut buf, 5) {
-                    if n == 0 {
+                    if n == 0 || Instant::now() >= end {
                         break;
                     }
                     if let Some(st) = parse(&buf[..n]) {
