@@ -73,12 +73,18 @@ You can draw your own device icons as SVG files; see [icons/README.md](icons/REA
 - **Per device** (only devices that have reported a battery level on this PC are
   listed; ones you don't own never appear):
   - **Show**: turn off to hide a device you don't care about.
-  - **Notifications and tray icon** (click to open):
+  - **Settings** (click to open; the ⚙ button on a device's details page opens it
+    directly). Two groups:
+    - *Notifications*
     - **Low battery**: the level that triggers a notification (off, or 10–50%; default
       20%). A second one comes at half that level. **Remind me in 30 min** on the
       notification snoozes it; it goes away by itself once the device is charging.
     - **When fully charged**: a notification when the device reaches 100% while
       charging, so you know when to unplug it. Off by default.
+    - *Settings*
+    - **Tray icon**: **Number** writes the percentage inside the device outline;
+      **Ring** draws the device inside a ring that fills up with the battery level
+      (yellow and red when low). Each device has its own; Number by default.
     - **Keep tray icon when disconnected**: a pinned device's tray icon stays, dimmed
       with a ✕, while the device is off or out of range. Turn it off to hide the icon
       until the device is back. On by default for mice, headsets and keyboards, off for
@@ -86,9 +92,7 @@ You can draw your own device icons as SVG files; see [icons/README.md](icons/REA
     - **Remove device**: forgets the device, its settings and its battery history,
       after you confirm. It comes back, with default settings, the next time it
       reports a battery level.
-- **Tray icon**: **Number** writes the percentage inside the device outline; **Ring**
-  draws the device inside a ring that fills up with the battery level (yellow and red
-  when low). While a device charges, its ⚡ (or its ring) slowly pulses, unless
+- While a device charges, its tray icon's ⚡ (or its ring) slowly pulses, unless
   animation effects are turned off in Windows (**Settings → Accessibility → Visual
   effects**).
 - **Start with Windows.**

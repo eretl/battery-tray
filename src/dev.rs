@@ -85,6 +85,7 @@ pub fn run_tool(args: &[String]) -> bool {
                 expanded,
                 startup: startup_enabled(),
                 tray_style: load_tray_style(),
+                tray_styles: &[],
                 hover: None,
                 pressed: None,
                 focus: None,

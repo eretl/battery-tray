@@ -307,3 +307,14 @@ fn saved_lists_cannot_gain_lines_from_a_name() {
     assert_eq!(crate::list_text(&names), "Pad  Injected\nG305");
     assert_eq!(crate::list_text(&names).lines().count(), 2);
 }
+
+#[test]
+fn tray_style_is_per_device_with_a_default() {
+    use crate::ui::TrayStyle::{Number, Ring};
+    let lines = ["G305\tring".to_string(), "Pad\tnumber".to_string(), "broken".to_string(), "X\tsquare".to_string()];
+    let styles = crate::parse_tray_styles(&lines);
+    assert_eq!(styles, [("G305".to_string(), Ring), ("Pad".to_string(), Number)]);
+    assert_eq!(crate::tray_style_of("G305", Number, &styles), Ring);
+    assert_eq!(crate::tray_style_of("Pad", Ring, &styles), Number);
+    assert_eq!(crate::tray_style_of("Other", Ring, &styles), Ring, "default for devices without a choice");
+}

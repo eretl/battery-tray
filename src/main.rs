@@ -135,7 +135,10 @@ struct App {
     alert_levels: Vec<(String, u8)>,
     startup: bool,
     /// Number inside the outline, or a ring around it (Settings → Tray icon).
+    /// Default tray icon style ("TrayStyle", from before it was per device).
     tray_style: ui::TrayStyle,
+    /// Per-device tray icon styles ("TrayStyles": "name<TAB>number|ring").
+    tray_styles: Vec<(String, ui::TrayStyle)>,
     /// Charging pulse: current step (0..=PULSE_STEPS, PULSE_STEPS = brightest), and
     /// whether its timer runs.
     pulse: u8,
@@ -157,6 +160,8 @@ struct App {
     flyout: HWND,
     acrylic: bool,
     view: ui::View,
+    /// Where Back goes from Settings: the details it was opened from, else the main view.
+    back_to: ui::View,
     /// Clickable elements from the last paint; hover/pressed/focus index into it.
     targets: Vec<ui::Target>,
     hover: Option<usize>,
@@ -342,6 +347,7 @@ fn forget_device(a: &mut App, name: &str) {
     }
     a.alert_levels.retain(|(n, _)| n != name);
     a.offline_icons.retain(|(n, _)| n != name);
+    a.tray_styles.retain(|(n, _)| n != name);
     a.readings.retain(|r| r.name != name);
     a.alerts.forget(name);
     a.history.forget(name);
@@ -375,8 +381,10 @@ fn confirm_remove(hwnd: HWND, i: usize) {
         }
         save_alert_levels(&a.alert_levels);
         save_offline_icons(&a.offline_icons);
+        save_tray_styles(&a.tray_styles);
         a.expanded = None;
         a.focus = None;
+        a.back_to = ui::View::Main; // the details it came from may be this device's
         update_tray(a);
     });
     relayout_flyout(hwnd);
@@ -432,19 +440,48 @@ fn load_tray_style() -> ui::TrayStyle {
     }
 }
 
+/// A device's tray icon style: its own choice, else the default.
+pub fn tray_style_of(name: &str, default: ui::TrayStyle, styles: &[(String, ui::TrayStyle)]) -> ui::TrayStyle {
+    styles.iter().find(|(n, _)| n == name).map_or(default, |&(_, st)| st)
+}
+
+fn style_word(style: ui::TrayStyle) -> &'static str {
+    if style == ui::TrayStyle::Ring { "ring" } else { "number" }
+}
+
+pub fn parse_tray_styles(lines: &[String]) -> Vec<(String, ui::TrayStyle)> {
+    lines
+        .iter()
+        .filter_map(|l| {
+            let (name, st) = l.rsplit_once('\t')?;
+            let st = match st {
+                "ring" => ui::TrayStyle::Ring,
+                "number" => ui::TrayStyle::Number,
+                _ => return None,
+            };
+            Some((name.to_string(), st))
+        })
+        .collect()
+}
+
+fn save_tray_styles(styles: &[(String, ui::TrayStyle)]) {
+    save_list("TrayStyles", &styles.iter().map(|(n, st)| format!("{}\t{}", devices::clean_name(n), style_word(*st))).collect::<Vec<_>>());
+}
+
 /// The tray icon style's menu labels, in menu order.
 fn tray_style_choices() -> [(ui::TrayStyle, &'static str); 2] {
     let tr = i18n::tr();
     [(ui::TrayStyle::Number, tr.style_number), (ui::TrayStyle::Ring, tr.style_ring)]
 }
 
-/// Opens the tray icon style menu over its combo box, stores the choice and redraws the
-/// tray icons.
-fn choose_tray_style(hwnd: HWND) {
-    let Some((current, rect, dark, theme, keyboard)) = with_app(|a| {
-        let rect = a.targets.iter().find(|t| t.action == ui::Action::TrayStyle)?.rect;
+/// Opens the tray icon style menu over a device's combo box, stores the choice and
+/// redraws the tray icons.
+fn choose_tray_style(hwnd: HWND, i: usize) {
+    let Some((name, current, rect, dark, theme, keyboard)) = with_app(|a| {
+        let name = a.readings.get(i)?.name.clone();
+        let rect = a.targets.iter().find(|t| t.action == ui::Action::TrayStyle(i))?.rect;
         let (dark, t) = flyout_theme(&a.theme);
-        Some((a.tray_style, rect, dark, t, a.focus_visible))
+        Some((name.clone(), tray_style_of(&name, a.tray_style, &a.tray_styles), rect, dark, t, a.focus_visible))
     })
     .flatten() else {
         return;
@@ -459,9 +496,9 @@ fn choose_tray_style(hwnd: HWND) {
     unsafe { InvalidateRect(hwnd, null_mut(), 0) };
     let Some(&(style, _)) = (cmd as usize).checked_sub(1).and_then(|k| choices.get(k)) else { return };
     with_app(|a| {
-        a.tray_style = style;
-        let v = if style == ui::TrayStyle::Ring { "ring" } else { "number" };
-        save_list("TrayStyle", &[v.to_string()]);
+        a.tray_styles.retain(|(n, _)| *n != name);
+        a.tray_styles.push((name, style));
+        save_tray_styles(&a.tray_styles);
         update_tray(a);
     });
 }
@@ -676,13 +713,14 @@ fn update_tray(app: &mut App) {
         let pulse = if charging && animate { app.pulse } else { PULSE_STEPS };
         // A pinned device known to be disconnected (not just not read yet).
         let offline = !e.key.is_empty() && state.is_none() && app.have_readings;
-        let key = (kind, name, state, offline, app.tray_style, app.theme, size);
+        let style = name.as_deref().map_or(app.tray_style, |n| tray_style_of(n, app.tray_style, &app.tray_styles));
+        let key = (kind, name, state, offline, style, app.theme, size);
         if e.drawn.as_ref() != Some(&key) {
             e.icon.clear_frames();
         }
         let draw = || match offline {
-            true => ui::tray_icon_offline(size as usize, kind, key.1.as_deref(), app.tray_style, &t),
-            false => ui::tray_icon(size as usize, kind, key.1.as_deref(), state, app.tray_style, pulse as f32 / PULSE_STEPS as f32, &t),
+            true => ui::tray_icon_offline(size as usize, kind, key.1.as_deref(), style, &t),
+            false => ui::tray_icon(size as usize, kind, key.1.as_deref(), state, style, pulse as f32 / PULSE_STEPS as f32, &t),
         };
 
         let tip = if !app.have_readings {
@@ -1007,6 +1045,7 @@ fn paint_flyout(hwnd: HWND) {
                 expanded: a.expanded,
                 startup: a.startup,
                 tray_style: a.tray_style,
+                tray_styles: &a.tray_styles,
                 hover: a.hover,
                 pressed: a.pressed,
                 focus: if a.focus_visible { a.focus } else { None },
@@ -1083,16 +1122,25 @@ fn perform(hwnd: HWND, action: ui::Action) {
     let mut relayout = false;
     match action {
         Refresh => request_refresh(true),
-        OpenSettings | Back | Details(_) => {
+        OpenSettings | Back | Details(_) | DeviceSettings(_) => {
             with_app(|a| {
                 let from = a.view;
                 a.view = match action {
-                    OpenSettings => ui::View::Settings,
+                    OpenSettings | DeviceSettings(_) => ui::View::Settings,
                     Details(i) => ui::View::Details(i),
+                    _ if from == ui::View::Settings => std::mem::replace(&mut a.back_to, ui::View::Main),
                     _ => ui::View::Main,
                 };
-                if !matches!(from, ui::View::Details(_)) {
+                if !matches!(from, ui::View::Details(_)) || matches!(action, DeviceSettings(_)) {
                     a.scroll = 0.0; // coming back from details keeps the list where it was
+                }
+                if let DeviceSettings(i) = action {
+                    // That device's card open and scrolled into view; Back returns here.
+                    a.back_to = from;
+                    a.expanded = Some(i);
+                    a.scroll = ui::settings_scroll_to(i, a.readings.len(), 0.0);
+                } else if action == OpenSettings {
+                    a.back_to = ui::View::Main;
                 }
                 a.hover = None;
                 a.pressed = None;
@@ -1112,7 +1160,7 @@ fn perform(hwnd: HWND, action: ui::Action) {
         }
         Alerts(i) => choose_alert_level(hwnd, i),
         Remove(i) => confirm_remove(hwnd, i),
-        TrayStyle => choose_tray_style(hwnd),
+        TrayStyle(i) => choose_tray_style(hwnd, i),
         Expand(i) => {
             with_app(|a| {
                 a.expanded = if a.expanded == Some(i) { None } else { Some(i) };
@@ -1272,6 +1320,7 @@ fn build_flyout_a11y_model(_hwnd: HWND) -> Option<a11y::Model> {
                     Details(i) => it.name = format!("{}: {}", name_of(i), tr.details),
                     Refresh => it.name = tr.refresh.to_string(),
                     OpenSettings => it.name = tr.settings.to_string(),
+                    DeviceSettings(i) => it.name = format!("{}: {}", name_of(i), tr.settings),
                     Back => it.name = tr.back.to_string(),
                     Update => {
                         it.name = match &a.update {
@@ -1306,10 +1355,16 @@ fn build_flyout_a11y_model(_hwnd: HWND) -> Option<a11y::Model> {
                         let low = if level == 0 { tr.off.to_string() } else { format!("{level}%") };
                         let full = if full { tr.on } else { tr.off };
                         let keep = if keeps_offline_icon(kind_of(i), &name_of(i), &a.offline_icons) { tr.on } else { tr.off };
-                        it.description = Some(format!("{}: {low}. {}: {full}. {}: {keep}.", tr.low_battery, tr.when_full, tr.keep_offline));
+                        let style = tray_style_of(&name_of(i), a.tray_style, &a.tray_styles);
+                        let style = tray_style_choices().iter().find(|(st, _)| *st == style).map_or("", |(_, l)| l);
+                        it.description = Some(format!(
+                            "{}: {low}. {}: {full}. {}: {style}. {}: {keep}.",
+                            tr.low_battery, tr.when_full, tr.tray_icon, tr.keep_offline
+                        ));
                     }
                     KeepOffline(i) => {
                         it.name = format!("{}: {}", name_of(i), tr.keep_offline);
+                        it.description = Some(tr.device_group.to_string()); // its group
                         it.role = ROLE_CHECKBUTTON;
                         it.action = Some("Toggle");
                         if keeps_offline_icon(kind_of(i), &name_of(i), &a.offline_icons) {
@@ -1318,6 +1373,7 @@ fn build_flyout_a11y_model(_hwnd: HWND) -> Option<a11y::Model> {
                     }
                     FullCharge(i) => {
                         it.name = format!("{}: {}", name_of(i), tr.when_full);
+                        it.description = Some(tr.notifications.to_string()); // its group
                         it.role = ROLE_CHECKBUTTON;
                         it.action = Some("Toggle");
                         if a.full_alerts.contains(&name_of(i)) {
@@ -1327,6 +1383,7 @@ fn build_flyout_a11y_model(_hwnd: HWND) -> Option<a11y::Model> {
                     Alerts(i) => {
                         let level = alert_level(a, &name_of(i));
                         it.name = format!("{}: {}", name_of(i), tr.low_battery);
+                        it.description = Some(tr.notifications.to_string()); // its group
                         it.role = ROLE_COMBOBOX;
                         it.state |= STATE_HASPOPUP;
                         it.action = Some("Open");
@@ -1337,12 +1394,14 @@ fn build_flyout_a11y_model(_hwnd: HWND) -> Option<a11y::Model> {
                         it.state |= STATE_HASPOPUP;
                         it.description = Some(tr.remove_confirm.to_string());
                     }
-                    TrayStyle => {
-                        it.name = tr.tray_icon.to_string();
+                    TrayStyle(i) => {
+                        let style = tray_style_of(&name_of(i), a.tray_style, &a.tray_styles);
+                        it.name = format!("{}: {}", name_of(i), tr.tray_icon);
+                        it.description = Some(tr.device_group.to_string()); // its group
                         it.role = ROLE_COMBOBOX;
                         it.state |= STATE_HASPOPUP;
                         it.action = Some("Open");
-                        it.value = tray_style_choices().iter().find(|(st, _)| *st == a.tray_style).map(|(_, l)| l.to_string());
+                        it.value = tray_style_choices().iter().find(|(st, _)| *st == style).map(|(_, l)| l.to_string());
                     }
                     Show(i) => {
                         it.name = format!("{}: {}", name_of(i), tr.show);
@@ -1663,9 +1722,10 @@ fn check_alerts(a: &mut App) {
             alerts::Alert::Full => tr.alert_full,
         };
         let title = format!("{}: {}%", r.name, st.level);
-        let big = ui::tray_icon(64, Some(r.kind), Some(&r.name), Some(st), a.tray_style, 1.0, &toast_theme);
+        let style = tray_style_of(&r.name, a.tray_style, &a.tray_styles);
+        let big = ui::tray_icon(64, Some(r.kind), Some(&r.name), Some(st), style, 1.0, &toast_theme);
         if !toast::show(a.hwnd, &r.name, &title, body, (&big, 64), kind != alerts::Alert::Full) {
-            let px = ui::tray_icon(size as usize, Some(r.kind), Some(&r.name), Some(st), a.tray_style, 1.0, &t);
+            let px = ui::tray_icon(size as usize, Some(r.kind), Some(&r.name), Some(st), style, 1.0, &t);
             icon.icon.balloon(&title, body, Some((&px, size)));
         }
     }
@@ -2023,6 +2083,7 @@ fn main() {
             alert_levels: load_alert_levels(),
             startup: startup_enabled(),
             tray_style: load_tray_style(),
+            tray_styles: parse_tray_styles(&load_list("TrayStyles")),
             pulse: PULSE_STEPS,
             pulsing: false,
             alerts: Default::default(),
@@ -2036,6 +2097,7 @@ fn main() {
             history,
             update: updater::Status::Idle,
             view: ui::View::Main,
+            back_to: ui::View::Main,
             targets: Vec::new(),
             hover: None,
             pressed: None,

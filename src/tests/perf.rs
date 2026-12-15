@@ -94,6 +94,7 @@ fn flyout_frames() {
             expanded: Some(0),
             startup: false,
             tray_style: TrayStyle::Number,
+            tray_styles: &[],
             hover: None,
             pressed: None,
             focus: None,

@@ -100,6 +100,7 @@ fn render(case: &Case) -> Rendered {
         expanded: case.expanded,
         startup: true,
         tray_style: TrayStyle::Ring,
+        tray_styles: &[],
         hover: None,
         pressed: None,
         focus: None,
@@ -285,6 +286,35 @@ fn details_view() {
         }
     }
     run_cases(cases);
+}
+
+#[test]
+fn details_have_a_settings_button_beside_the_title() {
+    for lang in langs() {
+        let r = render(&base(lang, View::Details(2), devices(1)));
+        let gear = r.out.targets.iter().find(|t| t.action == ui::Action::DeviceSettings(2)).expect("settings button");
+        let title = r.shown.runs.iter().find(|t| t.rect[1] < 50.0 * r.scale && t.text != "\u{E72B}" && t.text != "\u{E713}").expect("title");
+        assert!(title.rect[0] + title.rect[2] <= gear.rect[0], "{lang}: the title runs under the settings button");
+    }
+}
+
+#[test]
+fn open_device_card_has_both_groups_and_its_own_tray_style() {
+    let tr = |lang| {
+        let r = render(&Case { expanded: Some(1), ..base(lang, View::Settings, devices(1)) });
+        let texts: Vec<String> = r.shown.runs.iter().map(|t| t.text.clone()).collect();
+        let actions: Vec<ui::Action> = r.out.targets.iter().map(|t| t.action).collect();
+        (texts, actions)
+    };
+    for lang in langs() {
+        let (texts, actions) = tr(lang);
+        let t = i18n::tr();
+        for want in [t.notifications, t.device_group, t.tray_icon, t.keep_offline, t.remove_device] {
+            assert!(texts.iter().any(|x| x == want || x.ends_with('…')), "{lang}: {want} missing");
+        }
+        assert!(actions.contains(&ui::Action::TrayStyle(1)), "{lang}: no tray style for the device");
+        assert!(!actions.iter().any(|a| matches!(a, ui::Action::TrayStyle(k) if *k != 1)), "{lang}: tray style only in the open card");
+    }
 }
 
 #[test]

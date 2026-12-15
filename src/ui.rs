@@ -836,7 +836,9 @@ const DEVICE_HEAD_H: f32 = 52.0;
 /// Rows of a device card below its header (Notifications, and when expanded its two rows).
 const SUBROW_H: f32 = 48.0;
 const DEVICE_H: f32 = DEVICE_HEAD_H + SUBROW_H;
-const EXPAND_H: f32 = 4.0 * SUBROW_H;
+/// Height of a group heading inside an open device card (Notifications, Device).
+const GROUP_H: f32 = 36.0;
+const EXPAND_H: f32 = 5.0 * SUBROW_H + 2.0 * GROUP_H;
 
 /// Devices shown before a list scrolls. In `dev` builds `BATTERY_TRAY_MAX_ROWS` overrides
 /// it, to test scrolling.
@@ -874,7 +876,7 @@ const CHART_H: f32 = 188.0;
 /// Logical height of the settings view listing `devices` devices.
 /// `expanded`: a device's notification options are open.
 pub fn settings_height(devices: usize, expanded: bool) -> f32 {
-    HEADER_H + SUBHEAD_H + settings_list_view(devices, expanded) + 24.0 + 2.0 * STARTUP_H + ABOUT_H + 12.0
+    HEADER_H + SUBHEAD_H + settings_list_view(devices, expanded) + 24.0 + STARTUP_H + ABOUT_H + 12.0
 }
 
 /// Visible height of the settings device list: up to max_rows cards, plus room for the
@@ -908,10 +910,12 @@ pub enum Action {
     Pin(usize),
     Refresh,
     OpenSettings,
+    /// From the details of `readings[i]`: Settings with that device's card open.
+    DeviceSettings(usize),
     Back,
     Startup,
-    /// Choose the tray icon style (opens a menu).
-    TrayStyle,
+    /// Choose the tray icon style of `readings[i]` (opens a menu).
+    TrayStyle(usize),
     /// Choose the low-battery alert level for `readings[i]` (opens a menu).
     Alerts(usize),
     /// Open or close the notification options of `readings[i]`.
@@ -965,7 +969,11 @@ pub struct FlyoutModel<'a> {
     /// Device whose notification options are open (settings).
     pub expanded: Option<usize>,
     pub startup: bool,
+    /// Tray icon style of devices without their own (the style saved before it was per
+    /// device, else Number).
     pub tray_style: TrayStyle,
+    /// Per-device tray icon styles (Settings → device → Tray icon).
+    pub tray_styles: &'a [(String, TrayStyle)],
     /// Indices into the returned targets (from the previous paint).
     pub hover: Option<usize>,
     pub pressed: Option<usize>,
@@ -1236,6 +1244,25 @@ fn render_main(c: &mut Canvas, s: f32, t: &Theme, m: &FlyoutModel, tg: &mut Targ
     scroll
 }
 
+/// A ComboBox showing only its value, right-aligned at `right` and centred on `cy`, as
+/// wide as the widest of `values`. `on`: value in normal text (else dimmed). Returns its
+/// left edge, for the label before it.
+#[allow(clippy::too_many_arguments)]
+fn combo_box(c: &mut Canvas, t: &Theme, s: f32, tg: &mut Targets, right: f32, cy: f32, values: &[&str], value: &str, on: bool, action: Action) -> f32 {
+    let fo = fonts();
+    let widest = values.iter().map(|v| measure(&fo.regular, 14.0 * s, v)).fold(0.0, f32::max);
+    let combo_w = widest + 12.0 * s + 8.0 * s + 12.0 * s + 10.0 * s; // pad, gap, chevron, pad
+    let combo = [right - combo_w, cy - 16.0 * s, combo_w, 32.0 * s];
+    let (hover, press) = tg.push(combo, 4.0 * s, action);
+    c.rect(combo[0], combo[1], combo[2], combo[3], 4.0 * s, t.card_stroke);
+    let inner = [combo[0] + s, combo[1] + s, combo[2] - 2.0 * s, combo[3] - 2.0 * s];
+    c.rect(inner[0], inner[1], inner[2], inner[3], 3.0 * s, t.card);
+    subtle(c, t, inner, 3.0 * s, (hover, press));
+    c.text(&fo.regular, 14.0 * s, combo[0] + 12.0 * s, cy + 5.0 * s, value, if on { t.text } else { t.text2 });
+    c.glyph('\u{E70D}', 12.0 * s, combo[0] + combo[2] - 16.0 * s, cy, t.text2);
+    combo[0]
+}
+
 fn render_settings(c: &mut Canvas, s: f32, t: &Theme, m: &FlyoutModel, tg: &mut Targets) -> (f32, [f32; 2]) {
     let fo = fonts();
     let tr = crate::i18n::tr();
@@ -1291,40 +1318,36 @@ fn render_settings(c: &mut Canvas, s: f32, t: &Theme, m: &FlyoutModel, tg: &mut 
         let (hover, press) = tg.push(nrow, radius, Action::Expand(i));
         subtle(c, t, nrow, radius, (hover, press));
         let row_cy = dy + SUBROW_H * s / 2.0;
-        let any = level > 0 || full;
-        c.glyph(if any { '\u{EA8F}' } else { '\u{E7ED}' }, 16.0 * s, x + 26.0 * s, row_cy, if any { t.text } else { t.text3 });
+        c.glyph('\u{E713}', 16.0 * s, x + 26.0 * s, row_cy, t.text);
         c.glyph(if open { '\u{E70E}' } else { '\u{E70D}' }, 12.0 * s, right - 6.0 * s, row_cy, t.text2);
         let value = if level > 0 { format!("{level}%") } else { tr.off.to_string() };
-        let vw = measure(&fo.regular, 14.0 * s, &value);
-        if !open {
-            c.text(&fo.regular, 14.0 * s, right - 24.0 * s - vw, row_cy + 5.0 * s, &value, t.text2);
-        }
-        let label = ellipsize(&fo.regular, 14.0 * s, tr.device_options, right - 24.0 * s - vw - 12.0 * s - x - 52.0 * s);
+        let label = ellipsize(&fo.regular, 14.0 * s, tr.device_options, right - 24.0 * s - x - 52.0 * s);
         c.text(&fo.regular, 14.0 * s, x + 52.0 * s, row_cy + 5.0 * s, &label, t.text);
         if !open {
             return;
         }
 
+        // Two groups, each under a small heading: Notifications (low battery, fully
+        // charged) and Device (tray icon when disconnected, remove).
+        let heading = |c: &mut Canvas, dy: f32, text: &str| {
+            c.rect(x + s, dy, cw - 2.0 * s, s.max(1.0), 0.0, t.divider);
+            let label = ellipsize(&fo.semibold, 12.0 * s, text, right - x - 52.0 * s);
+            c.text(&fo.semibold, 12.0 * s, x + 52.0 * s, dy + GROUP_H * s - 10.0 * s, &label, t.text2);
+        };
+
         // Low battery: ComboBox with only the value.
         let dy = dy + SUBROW_H * s;
-        c.rect(x + s, dy, cw - 2.0 * s, s.max(1.0), 0.0, t.divider);
+        heading(c, dy, tr.notifications);
+        let dy = dy + GROUP_H * s;
         let row_cy = dy + SUBROW_H * s / 2.0;
-        let widest = measure(&fo.regular, 14.0 * s, tr.off).max(measure(&fo.regular, 14.0 * s, "50%"));
-        let combo_w = widest + 12.0 * s + 8.0 * s + 12.0 * s + 10.0 * s; // pad, gap, chevron, pad
-        let combo = [right - combo_w, row_cy - 16.0 * s, combo_w, 32.0 * s];
-        let label = ellipsize(&fo.regular, 14.0 * s, tr.low_battery, combo[0] - x - 52.0 * s - 8.0 * s);
+        let left = combo_box(c, t, s, tg, right, row_cy, &[tr.off, "50%"], &value, level > 0, Action::Alerts(i));
+        let label = ellipsize(&fo.regular, 14.0 * s, tr.low_battery, left - x - 52.0 * s - 8.0 * s);
         c.text(&fo.regular, 14.0 * s, x + 52.0 * s, row_cy + 5.0 * s, &label, t.text);
-        let (hover, press) = tg.push(combo, 4.0 * s, Action::Alerts(i));
-        c.rect(combo[0], combo[1], combo[2], combo[3], 4.0 * s, t.card_stroke);
-        let inner = [combo[0] + s, combo[1] + s, combo[2] - 2.0 * s, combo[3] - 2.0 * s];
-        c.rect(inner[0], inner[1], inner[2], inner[3], 3.0 * s, t.card);
-        subtle(c, t, inner, 3.0 * s, (hover, press));
-        c.text(&fo.regular, 14.0 * s, combo[0] + 12.0 * s, row_cy + 5.0 * s, &value, if level > 0 { t.text } else { t.text2 });
-        c.glyph('\u{E70D}', 12.0 * s, combo[0] + combo[2] - 16.0 * s, row_cy, t.text2);
+
+        // Rows inside a group have no lines between them; only the group headings do.
 
         // When fully charged: switch (label and switch are one target, like "Show").
         let dy = dy + SUBROW_H * s;
-        c.rect(x + s, dy, cw - 2.0 * s, s.max(1.0), 0.0, t.divider);
         let row_cy = dy + SUBROW_H * s / 2.0;
         let area = [x + 44.0 * s, dy + 8.0 * s, right + 8.0 * s - x - 44.0 * s, SUBROW_H * s - 16.0 * s];
         let (hover, press) = tg.push(area, 4.0 * s, Action::FullCharge(i));
@@ -1333,9 +1356,19 @@ fn render_settings(c: &mut Canvas, s: f32, t: &Theme, m: &FlyoutModel, tg: &mut 
         c.text(&fo.regular, 14.0 * s, x + 52.0 * s, row_cy + 5.0 * s, &label, t.text);
         toggle(c, t, s, right - 40.0 * s, row_cy, full, hover);
 
+        // Tray icon style of this device's icon: ComboBox (Number / Ring).
+        let dy = dy + SUBROW_H * s;
+        heading(c, dy, tr.device_group);
+        let dy = dy + GROUP_H * s;
+        let row_cy = dy + SUBROW_H * s / 2.0;
+        let style = crate::tray_style_of(&r.name, m.tray_style, m.tray_styles);
+        let value = if style == TrayStyle::Ring { tr.style_ring } else { tr.style_number };
+        let left = combo_box(c, t, s, tg, right, row_cy, &[tr.style_number, tr.style_ring], value, true, Action::TrayStyle(i));
+        let label = ellipsize(&fo.regular, 14.0 * s, tr.tray_icon, left - x - 52.0 * s - 8.0 * s);
+        c.text(&fo.regular, 14.0 * s, x + 52.0 * s, row_cy + 5.0 * s, &label, t.text);
+
         // Keep the pinned tray icon (dimmed, with a ✕) while disconnected: switch.
         let dy = dy + SUBROW_H * s;
-        c.rect(x + s, dy, cw - 2.0 * s, s.max(1.0), 0.0, t.divider);
         let row_cy = dy + SUBROW_H * s / 2.0;
         let area = [x + 44.0 * s, dy + 8.0 * s, right + 8.0 * s - x - 44.0 * s, SUBROW_H * s - 16.0 * s];
         let (hover, press) = tg.push(area, 4.0 * s, Action::KeepOffline(i));
@@ -1346,7 +1379,6 @@ fn render_settings(c: &mut Canvas, s: f32, t: &Theme, m: &FlyoutModel, tg: &mut 
 
         // Remove device: a row like a button; asks before forgetting (menu).
         let dy = dy + SUBROW_H * s;
-        c.rect(x + s, dy, cw - 2.0 * s, s.max(1.0), 0.0, t.divider);
         let row_cy = dy + SUBROW_H * s / 2.0;
         let area = [x + 44.0 * s, dy + 8.0 * s, right + 8.0 * s - x - 44.0 * s, SUBROW_H * s - 16.0 * s];
         let (hover, press) = tg.push(area, 4.0 * s, Action::Remove(i));
@@ -1363,29 +1395,6 @@ fn render_settings(c: &mut Canvas, s: f32, t: &Theme, m: &FlyoutModel, tg: &mut 
     c.rect(0.0, fy, w, s.max(1.0), 0.0, t.divider);
     let mut y = fy + 12.0 * s;
 
-    // Tray icon style: a card with a ComboBox, like a Windows Settings card.
-    let r = [x, y, cw, (STARTUP_H - 4.0) * s];
-    card(c, t, s, r, false);
-    let cy = y + r[3] / 2.0;
-    c.glyph('\u{E771}', 16.0 * s, x + 26.0 * s, cy, t.text);
-    let value = match m.tray_style {
-        TrayStyle::Number => tr.style_number,
-        TrayStyle::Ring => tr.style_ring,
-    };
-    let widest = measure(&fo.regular, 14.0 * s, tr.style_number).max(measure(&fo.regular, 14.0 * s, tr.style_ring));
-    let combo_w = widest + 12.0 * s + 8.0 * s + 12.0 * s + 10.0 * s; // pad, gap, chevron, pad
-    let right = x + cw - 16.0 * s;
-    let combo = [right - combo_w, cy - 16.0 * s, combo_w, 32.0 * s];
-    let label = ellipsize(&fo.regular, 14.0 * s, tr.tray_icon, combo[0] - x - 52.0 * s - 8.0 * s);
-    c.text(&fo.regular, 14.0 * s, x + 52.0 * s, cy + 5.0 * s, &label, t.text);
-    let (hover, press) = tg.push(combo, 4.0 * s, Action::TrayStyle);
-    c.rect(combo[0], combo[1], combo[2], combo[3], 4.0 * s, t.card_stroke);
-    let inner = [combo[0] + s, combo[1] + s, combo[2] - 2.0 * s, combo[3] - 2.0 * s];
-    c.rect(inner[0], inner[1], inner[2], inner[3], 3.0 * s, t.card);
-    subtle(c, t, inner, 3.0 * s, (hover, press));
-    c.text(&fo.regular, 14.0 * s, combo[0] + 12.0 * s, cy + 5.0 * s, value, t.text);
-    c.glyph('\u{E70D}', 12.0 * s, combo[0] + combo[2] - 16.0 * s, cy, t.text2);
-    y += STARTUP_H * s;
 
     let r = [x, y, cw, (STARTUP_H - 4.0) * s];
     let (hover, _) = tg.push(r, 8.0 * s, Action::Startup);
@@ -1542,7 +1551,12 @@ fn render_details(c: &mut Canvas, s: f32, t: &Theme, m: &FlyoutModel, i: usize, 
     let st = tg.push(back, 4.0 * s, Action::Back);
     subtle(c, t, back, 4.0 * s, st);
     c.glyph('\u{E72B}', 16.0 * s, back[0] + 18.0 * s, back[1] + 18.0 * s, t.text);
-    let title = ellipsize(&fo.semibold, 14.0 * s, &r.name, w - 68.0 * s);
+    // Settings for this device, top right.
+    let gear = [w - 44.0 * s, 8.0 * s, 36.0 * s, 36.0 * s];
+    let st = tg.push(gear, 4.0 * s, Action::DeviceSettings(i));
+    subtle(c, t, gear, 4.0 * s, st);
+    c.glyph('\u{E713}', 16.0 * s, gear[0] + 18.0 * s, gear[1] + 18.0 * s, t.text);
+    let title = ellipsize(&fo.semibold, 14.0 * s, &r.name, w - 68.0 * s - 44.0 * s);
     c.text(&fo.semibold, 14.0 * s, 52.0 * s, 32.0 * s, &title, t.text);
 
     let x = 12.0 * s;

@@ -203,6 +203,6 @@ git push origin v1.1.0
 | Alert levels | `HKCU\Software\BatteryTray`, value `AlertLevels`: `name<TAB>level` lines, 0 = off; devices left out use 20% |
 | Fully-charged notification | `HKCU\Software\BatteryTray`, value `FullAlerts` (names, one per line) |
 | Notification identity | `HKCU\Software\Classes\AppUserModelId\BatteryTray` (name, icon `%LOCALAPPDATA%\BatteryTray\app.png`). Windows only shows notifications of an app ID that a Start menu shortcut carries: the installer's shortcut has it, a portable copy creates `Battery Tray.lnk` itself (or `Battery Tray (portable).lnk` next to an installed copy's), marked by a `.portable` file. |
-| Tray icon style | `HKCU\Software\BatteryTray`, value `TrayStyle` (`number` or `ring`) |
+| Tray icon style | `HKCU\Software\BatteryTray`, value `TrayStyles` (`name<TAB>number` or `name<TAB>ring` per device); `TrayStyle` (from before it was per device) is the default |
 | Start with Windows | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, value `BatteryTray` |
 | Battery history | `%LOCALAPPDATA%\BatteryTray\history.tsv`: `time<TAB>device<TAB>level<TAB>charging`, 7 days |
