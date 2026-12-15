@@ -934,20 +934,26 @@ pub enum Action {
     Details(usize),
     /// Check for updates, or install the update found.
     Update,
-    /// Details: show this time span in the history chart.
+    /// Details: show this day (a column of the week chart, ‹ ›) in the history chart.
     Span(Span),
+    /// Details: the history chart's Day / 7 days switch (true: the week; false: today).
+    Week(bool),
 }
 
 /// What the details view's history chart shows.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Span {
-    /// The last 24 hours, up to now.
-    #[default]
-    Hours24,
+    /// One calendar day, 0:00 to 24:00: 0 = today (where details open), 1 = yesterday, …
+    /// (`FlyoutModel::days`).
+    Day(u8),
     /// The last 7 calendar days, today included.
     Week,
-    /// One calendar day, 0:00 to 24:00: 0 = today, 1 = yesterday, … (`FlyoutModel::days`).
-    Day(u8),
+}
+
+impl Default for Span {
+    fn default() -> Self {
+        Span::Day(0)
+    }
 }
 
 /// A local calendar day for the history chart.
@@ -1019,8 +1025,8 @@ pub struct FlyoutModel<'a> {
     pub history: &'a [crate::history::Sample],
     /// What the history chart shows.
     pub span: Span,
-    /// Local days, today first, at least `WEEK_DAYS` (fewer only when the clock can't
-    /// say; the week and day charts then show what there is).
+    /// Local days, today first, `WEEK_DAYS` of them (with none, as when the clock can't
+    /// say, the chart is empty and has no controls).
     pub days: &'a [Day],
     /// Current time, Unix seconds.
     pub now: u64,
@@ -1708,64 +1714,66 @@ fn render_details(c: &mut Canvas, s: f32, t: &Theme, m: &FlyoutModel, i: usize, 
     }
     y += sh + 8.0 * s;
 
-    // History chart, 0–100 %, gridlines at 0/50/100, breaks at gaps. Header: the title (or,
-    // for one day, that day between previous/next buttons) and the 24 h / 7 days switch.
+    // History chart, 0–100 %, gridlines at 0/50/100, breaks at gaps. Header: one day
+    // between ‹ › (older to the left), or the title for the week, and the Day / 7 days
+    // switch.
     let chh = CHART_H * s;
     card(c, t, s, [x, y, cw, chh], false);
     let days = &m.days[..m.days.len().min(WEEK_DAYS)];
+    if days.is_empty() {
+        c.text(&fo.semibold, 14.0 * s, x + 16.0 * s, y + 28.0 * s, tr.history, t.text);
+        let msg = ellipsize(&fo.regular, 12.0 * s, tr.no_history, cw - 32.0 * s);
+        let mw = measure(&fo.regular, 12.0 * s, &msg);
+        c.text(&fo.regular, 12.0 * s, x + (cw - mw) / 2.0, y + chh / 2.0 + 4.0 * s, &msg, t.text2);
+        return (0.0, [0.0, 0.0]);
+    }
     let span = match m.span {
-        _ if days.is_empty() => Span::Hours24,
-        Span::Day(n) if n as usize >= days.len() => Span::Week,
+        Span::Day(n) if n as usize >= days.len() => Span::Day(0),
         sp => sp,
     };
     let seg_h = 28.0 * s;
     let seg_y = y + 10.0 * s;
-    let seg_labels = [(Span::Hours24, tr.range_24h), (Span::Week, tr.range_week)];
+    let seg_labels = [(false, tr.range_day), (true, tr.range_week)];
     let seg_w = seg_labels.iter().map(|(_, l)| measure(&fo.regular, 12.0 * s, l)).fold(0.0, f32::max) + 14.0 * s;
     let seg_x = x + cw - 12.0 * s - 2.0 * seg_w;
-    if days.is_empty() {
-        c.text(&fo.semibold, 14.0 * s, x + 16.0 * s, y + 28.0 * s, tr.history, t.text);
-    } else {
-        // Segmented switch: the chosen segment in accent, a day counts as the week.
-        c.ring(seg_x, seg_y, 2.0 * seg_w, seg_h, 4.0 * s, s, t.card_stroke);
-        for (k, (sp, label)) in seg_labels.iter().enumerate() {
-            let r = [seg_x + k as f32 * seg_w, seg_y, seg_w, seg_h];
-            let on = *sp == span || (*sp == Span::Week && matches!(span, Span::Day(_)));
-            let st = tg.push(r, 4.0 * s, Action::Span(*sp));
-            if on {
-                c.rect(r[0] + 2.0 * s, r[1] + 2.0 * s, r[2] - 4.0 * s, r[3] - 4.0 * s, 3.0 * s, t.accent);
-            } else {
-                subtle(c, t, [r[0] + 2.0 * s, r[1] + 2.0 * s, r[2] - 4.0 * s, r[3] - 4.0 * s], 3.0 * s, st);
-            }
-            let lw = measure(&fo.regular, 12.0 * s, label);
-            c.text(&fo.regular, 12.0 * s, r[0] + (seg_w - lw) / 2.0, seg_y + seg_h / 2.0 + 4.0 * s, label, if on { t.on_accent } else { t.text });
-        }
-        if let Span::Day(n) = span {
-            // ‹ day › : older to the left. A button that would leave the kept days isn't there.
-            let n = n as usize;
-            let b = 24.0 * s;
-            let prev = [x + 8.0 * s, seg_y + 2.0 * s, b, b];
-            let next_x = seg_x - 6.0 * s - b;
-            if n + 1 < days.len() {
-                let st = tg.push(prev, 4.0 * s, Action::Span(Span::Day(n as u8 + 1)));
-                subtle(c, t, prev, 4.0 * s, st);
-                c.glyph('\u{E76B}', 12.0 * s, prev[0] + b / 2.0, prev[1] + b / 2.0, t.text);
-            }
-            if n > 0 {
-                let next = [next_x, seg_y + 2.0 * s, b, b];
-                let st = tg.push(next, 4.0 * s, Action::Span(Span::Day(n as u8 - 1)));
-                subtle(c, t, next, 4.0 * s, st);
-                c.glyph('\u{E76C}', 12.0 * s, next[0] + b / 2.0, next[1] + b / 2.0, t.text);
-            }
-            let lx = prev[0] + b + 2.0 * s;
-            let room = next_x - 2.0 * s - lx;
-            let label = ellipsize(&fo.semibold, 14.0 * s, &days[n].long, room);
-            let lw = measure(&fo.semibold, 14.0 * s, &label);
-            c.text(&fo.semibold, 14.0 * s, lx + (room - lw).max(0.0) / 2.0, y + 28.0 * s, &label, t.text);
+    c.ring(seg_x, seg_y, 2.0 * seg_w, seg_h, 4.0 * s, s, t.card_stroke);
+    for (k, &(week, label)) in seg_labels.iter().enumerate() {
+        let r = [seg_x + k as f32 * seg_w, seg_y, seg_w, seg_h];
+        let on = week == (span == Span::Week);
+        let st = tg.push(r, 4.0 * s, Action::Week(week));
+        if on {
+            c.rect(r[0] + 2.0 * s, r[1] + 2.0 * s, r[2] - 4.0 * s, r[3] - 4.0 * s, 3.0 * s, t.accent);
         } else {
-            let title = ellipsize(&fo.semibold, 14.0 * s, tr.history, seg_x - 8.0 * s - (x + 16.0 * s));
-            c.text(&fo.semibold, 14.0 * s, x + 16.0 * s, y + 28.0 * s, &title, t.text);
+            subtle(c, t, [r[0] + 2.0 * s, r[1] + 2.0 * s, r[2] - 4.0 * s, r[3] - 4.0 * s], 3.0 * s, st);
         }
+        let lw = measure(&fo.regular, 12.0 * s, label);
+        c.text(&fo.regular, 12.0 * s, r[0] + (seg_w - lw) / 2.0, seg_y + seg_h / 2.0 + 4.0 * s, label, if on { t.on_accent } else { t.text });
+    }
+    if let Span::Day(n) = span {
+        // A button that would leave the kept days isn't there.
+        let n = n as usize;
+        let b = 24.0 * s;
+        let prev = [x + 8.0 * s, seg_y + 2.0 * s, b, b];
+        let next_x = seg_x - 6.0 * s - b;
+        if n + 1 < days.len() {
+            let st = tg.push(prev, 4.0 * s, Action::Span(Span::Day(n as u8 + 1)));
+            subtle(c, t, prev, 4.0 * s, st);
+            c.glyph('\u{E76B}', 12.0 * s, prev[0] + b / 2.0, prev[1] + b / 2.0, t.text);
+        }
+        if n > 0 {
+            let next = [next_x, seg_y + 2.0 * s, b, b];
+            let st = tg.push(next, 4.0 * s, Action::Span(Span::Day(n as u8 - 1)));
+            subtle(c, t, next, 4.0 * s, st);
+            c.glyph('\u{E76C}', 12.0 * s, next[0] + b / 2.0, next[1] + b / 2.0, t.text);
+        }
+        let lx = prev[0] + b + 2.0 * s;
+        let room = next_x - 2.0 * s - lx;
+        let label = ellipsize(&fo.semibold, 14.0 * s, &days[n].long, room);
+        let lw = measure(&fo.semibold, 14.0 * s, &label);
+        c.text(&fo.semibold, 14.0 * s, lx + (room - lw).max(0.0) / 2.0, y + 28.0 * s, &label, t.text);
+    } else {
+        let title = ellipsize(&fo.semibold, 14.0 * s, tr.history, seg_x - 8.0 * s - (x + 16.0 * s));
+        c.text(&fo.semibold, 14.0 * s, x + 16.0 * s, y + 28.0 * s, &title, t.text);
     }
     let label_w = measure(&fo.regular, 12.0 * s, "100%");
     let gx0 = x + 16.0 * s + label_w + 8.0 * s;
@@ -1778,23 +1786,12 @@ fn render_details(c: &mut Canvas, s: f32, t: &Theme, m: &FlyoutModel, i: usize, 
         c.text_right(&fo.regular, 12.0 * s, gx0 - 8.0 * s, gy + 4.0 * s, label, t.text2);
     }
     let (t0, t1) = match span {
-        Span::Hours24 => (m.now.saturating_sub(24 * 3600), m.now),
         Span::Week => (days[days.len() - 1].start, days[0].end),
         Span::Day(n) => (days[n as usize].start, days[n as usize].end),
     };
     let xat = |tm: u64| gx0 + (gx1 - gx0) * ((tm.saturating_sub(t0)) as f32 / (t1 - t0).max(1) as f32).clamp(0.0, 1.0);
     let ly = gy1 + 20.0 * s;
     match span {
-        Span::Hours24 => {
-            for (k, hours) in [(0.0, 24), (0.5, 12)] {
-                let lx = gx0 + (gx1 - gx0) * k;
-                let label = tr.hours_ago.replace("{}", &hours.to_string());
-                let lw = measure(&fo.regular, 12.0 * s, &label);
-                let lx = if k == 0.0 { lx } else { lx - lw / 2.0 };
-                c.text(&fo.regular, 12.0 * s, lx, ly, &label, t.text2);
-            }
-            c.text_right(&fo.regular, 12.0 * s, gx1, ly, tr.now, t.text2);
-        }
         Span::Week => {
             // A column per day, oldest first, each one a button to that day's chart.
             for (n, d) in days.iter().enumerate().rev() {

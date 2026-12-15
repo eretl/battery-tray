@@ -5,7 +5,7 @@ Windows 11 taskbar, in the same style as Windows' own icons.
 
 <p>
   <img src="docs/flyout.png" alt="Battery flyout listing a mouse, a headset and a game controller with their levels" width="270">
-  <img src="docs/details.png" alt="Device details with the battery level, time left and a 24-hour battery graph" width="270">
+  <img src="docs/details.png" alt="Device details with the battery level, time left and a graph of today's battery" width="270">
   <img src="docs/settings.png" alt="Settings page with per-device visibility and notifications, tray icon style, Start with Windows and updates" width="270">
 </p>
 
@@ -63,7 +63,7 @@ You can draw your own device icons as SVG files; see [icons/README.md](icons/REA
   are back. Settings can change this per device.
 - **Time left**: devices show an estimate such as "About 9 h left" or "Full in 40 min"
   once they've been in use for a while.
-- **Battery history**: the arrow (›) on a device opens a graph of its last 24 hours. Switch to **7 days** to see the week, and pick a day to see it from 0:00 to 24:00; ‹ › step through the days.
+- **Battery history**: the arrow (›) on a device opens a graph of today; ‹ › step through the past week day by day. Switch to **7 days** to see the whole week, and click a day to see it on its own.
 - **Refresh** (↻) reads all devices again. Battery Tray also updates by itself every 15
   seconds and as soon as a device connects or disconnects.
 

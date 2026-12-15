@@ -63,10 +63,10 @@ pub fn run_tool(args: &[String]) -> bool {
         let status = format!("{}\n{}", i18n::tr().updated.replace("{}", &now_hhmm()), i18n::tr().pin_hint);
         let visible = readings.iter().filter(|r| !hidden.contains(&r.name)).count();
         let views = [
-            ("main", ui::View::Main, ui::main_height(visible), updater::Status::Idle, None, ui::Span::Hours24),
-            ("settings", ui::View::Settings, ui::settings_height(readings.len(), false), updater::Status::UpToDate, None, ui::Span::Hours24),
-            ("settings-open", ui::View::Settings, ui::settings_height(readings.len(), true), updater::Status::UpToDate, Some(0), ui::Span::Hours24),
-            ("details", ui::View::Details(0), ui::details_height(), updater::Status::Idle, None, ui::Span::Hours24),
+            ("main", ui::View::Main, ui::main_height(visible), updater::Status::Idle, None, ui::Span::Day(0)),
+            ("settings", ui::View::Settings, ui::settings_height(readings.len(), false), updater::Status::UpToDate, None, ui::Span::Day(0)),
+            ("settings-open", ui::View::Settings, ui::settings_height(readings.len(), true), updater::Status::UpToDate, Some(0), ui::Span::Day(0)),
+            ("details", ui::View::Details(0), ui::details_height(), updater::Status::Idle, None, ui::Span::Day(0)),
             ("details-week", ui::View::Details(0), ui::details_height(), updater::Status::Idle, None, ui::Span::Week),
             ("details-day", ui::View::Details(0), ui::details_height(), updater::Status::Idle, None, ui::Span::Day(1)),
         ];

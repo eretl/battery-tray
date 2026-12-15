@@ -163,7 +163,7 @@ struct App {
     view: ui::View,
     /// Where Back goes from Settings: the details it was opened from, else the main view.
     back_to: ui::View,
-    /// What the details view's history chart shows (24 h when details open).
+    /// What the details view's history chart shows (today when details open).
     span: ui::Span,
     /// After the next paint, put keyboard focus on the target with this action (the
     /// targets change when the chart's span does).
@@ -1081,9 +1081,9 @@ fn paint_flyout(hwnd: HWND) {
             a.targets = out.targets;
             if let Some(want) = a.refocus.take() {
                 // The same control if it is still there (‹ › stepping through days), else
-                // the 7 days switch.
+                // the switch's segment for what is shown now.
                 let at = |w: ui::Action| a.targets.iter().position(|t| t.action == w);
-                a.focus = at(want).or_else(|| at(ui::Action::Span(ui::Span::Week))).or(a.focus);
+                a.focus = at(want).or_else(|| at(ui::Action::Week(a.span == ui::Span::Week))).or(a.focus);
             }
             a.max_scroll = out.max_scroll;
             a.scroll = a.scroll.clamp(0.0, a.max_scroll);
@@ -1156,7 +1156,7 @@ fn perform(hwnd: HWND, action: ui::Action) {
                 a.view = match action {
                     OpenSettings | DeviceSettings(_) => ui::View::Settings,
                     Details(i) => {
-                        a.span = ui::Span::Hours24;
+                        a.span = ui::Span::Day(0);
                         ui::View::Details(i)
                     }
                     _ if from == ui::View::Settings => std::mem::replace(&mut a.back_to, ui::View::Main),
@@ -1189,9 +1189,13 @@ fn perform(hwnd: HWND, action: ui::Action) {
             });
             relayout = true;
         }
-        Span(span) => {
+        Span(_) | Week(_) => {
             with_app(|a| {
-                a.span = span;
+                a.span = match action {
+                    Span(span) => span,
+                    Week(true) => ui::Span::Week,
+                    _ => ui::Span::Day(0),
+                };
                 a.hover = None;
                 a.pressed = None;
                 if a.focus_visible {
@@ -1374,27 +1378,23 @@ fn build_flyout_a11y_model(_hwnd: HWND) -> Option<a11y::Model> {
                     OpenSettings => it.name = tr.settings.to_string(),
                     DeviceSettings(i) => it.name = format!("{}: {}", name_of(i), tr.settings),
                     Back => it.name = tr.back.to_string(),
-                    Span(sp) => {
-                        // The switch as two toggle buttons, the chosen one pressed; days
-                        // (in the week chart, or ‹ › from a day) by their names.
-                        let shown = a.span;
-                        match sp {
-                            ui::Span::Hours24 | ui::Span::Week => {
-                                it.name = format!("{}: {}", tr.history, if sp == ui::Span::Week { tr.range_week } else { tr.range_24h });
-                                it.role = ROLE_CHECKBUTTON;
-                                if sp == shown || (sp == ui::Span::Week && matches!(shown, ui::Span::Day(_))) {
-                                    it.state |= STATE_PRESSED;
-                                }
-                            }
-                            ui::Span::Day(n) => {
-                                it.name = match shown {
-                                    ui::Span::Day(cur) if n > cur => format!("{}: {}", tr.previous_day, day_name(n)),
-                                    ui::Span::Day(_) => format!("{}: {}", tr.next_day, day_name(n)),
-                                    _ => day_name(n),
-                                };
-                                it.description = Some(tr.history.to_string());
-                            }
+                    Week(week) => {
+                        // The switch as two toggle buttons, the chosen one pressed.
+                        it.name = format!("{}: {}", tr.history, if week { tr.range_week } else { tr.range_day });
+                        it.role = ROLE_CHECKBUTTON;
+                        if week == (a.span == ui::Span::Week) {
+                            it.state |= STATE_PRESSED;
                         }
+                    }
+                    Span(sp) => {
+                        // Days by name: the week's columns, and ‹ › from a day.
+                        let n = if let ui::Span::Day(n) = sp { n } else { 0 };
+                        it.name = match a.span {
+                            ui::Span::Day(cur) if n > cur => format!("{}: {}", tr.previous_day, day_name(n)),
+                            ui::Span::Day(_) => format!("{}: {}", tr.next_day, day_name(n)),
+                            ui::Span::Week => day_name(n),
+                        };
+                        it.description = Some(tr.history.to_string());
                     }
                     Update => {
                         it.name = match &a.update {
@@ -1504,8 +1504,8 @@ fn build_flyout_a11y_model(_hwnd: HWND) -> Option<a11y::Model> {
                     let now = history::now();
                     let (since, until, what) = match a.span {
                         ui::Span::Day(n) if (n as usize) < days.len() => (days[n as usize].start, days[n as usize].end, day_name(n)),
-                        ui::Span::Week | ui::Span::Day(_) if !days.is_empty() => (days[days.len() - 1].start, now, tr.range_week.to_string()),
-                        _ => (now.saturating_sub(24 * 3600), now, tr.range_24h.to_string()),
+                        ui::Span::Week if !days.is_empty() => (days[days.len() - 1].start, now, tr.range_week.to_string()),
+                        _ => (now.saturating_sub(24 * 3600), now, tr.today.to_string()),
                     };
                     let day: Vec<_> = a.history.samples(&r.name).iter().filter(|s| (since..until).contains(&s.t)).collect();
                     let graph = match (day.first(), day.last()) {
@@ -1593,9 +1593,9 @@ fn flyout_key(hwnd: HWND, vk: u16) -> bool {
         let cur = a.focus;
         let next = |d: isize| Some(cur.map_or(if d > 0 { 0 } else { count - 1 }, |c| (c as isize + d).rem_euclid(count as isize) as usize));
         let settings = a.view != ui::View::Main;
-        // From one day's chart, Esc and Backspace go back to the week first.
-        if matches!(a.span, ui::Span::Day(_)) && matches!(a.view, ui::View::Details(_)) && (vk == VK_ESCAPE || vk == VK_BACK) {
-            return Do::Run(ui::Action::Span(ui::Span::Week));
+        // From the week chart, Esc and Backspace go back to today first.
+        if a.span == ui::Span::Week && matches!(a.view, ui::View::Details(_)) && (vk == VK_ESCAPE || vk == VK_BACK) {
+            return Do::Run(ui::Action::Week(false));
         }
         match vk {
             VK_ESCAPE | VK_BACK if settings => return Do::Run(ui::Action::Back),
@@ -2190,7 +2190,7 @@ fn main() {
             scroll: 0.0,
             max_scroll: 0.0,
             list_band: [0.0; 2],
-            span: ui::Span::Hours24,
+            span: ui::Span::Day(0),
             refocus: None,
             closed_at: Instant::now() - Duration::from_secs(10),
             anim: None,

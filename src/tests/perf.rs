@@ -102,7 +102,7 @@ fn flyout_frames() {
             scroll: 0.0,
             estimates: &estimates,
             history: &[],
-            span: ui::Span::Hours24,
+            span: ui::Span::Day(0),
             days: &[],
             now: 0,
             update: &update,
@@ -131,7 +131,7 @@ fn week_chart_frames() {
         .map(|n| ui::Day { start: today - n * 86_400, end: today - n * 86_400 + 86_400, short: "Mon".into(), long: "Mon, December 14".into() })
         .collect();
     let update = crate::updater::Status::Idle;
-    for span in [ui::Span::Week, ui::Span::Day(1), ui::Span::Hours24] {
+    for span in [ui::Span::Week, ui::Span::Day(1), ui::Span::Day(0)] {
         let model = FlyoutModel {
             view: View::Details(0),
             readings: &readings,
@@ -266,7 +266,7 @@ fn settings_with_many_devices() {
         scroll: 2000.0,
         estimates: &estimates,
         history: &[],
-        span: ui::Span::Hours24,
+        span: ui::Span::Day(0),
         days: &[],
         now: 0,
         update: &update,

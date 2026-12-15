@@ -37,7 +37,7 @@ alert_full = Carga completa. Ya puedes desconectarlo.
 off = Desactivado
 on = Activado
 
-# Battery history ("{}" is a duration or a number of hours)
+# Battery history ("{}" is a duration)
 history = Historial
 no_history = El gráfico se completa a medida que se usa la batería.
 time_left = Quedan unas {}
@@ -45,15 +45,13 @@ time_full = Carga completa en {}
 unit_d = d
 unit_h = h
 unit_min = min
-hours_ago = hace {} h
-# History chart: time span switch, day navigation. day_label: {weekday} and {date} come from Windows.
-range_24h = 24 h
+# History chart: day / week switch, day navigation. day_label: {weekday} and {date} come from Windows.
+range_day = Día
 range_week = 7 días
 today = Hoy
 previous_day = Día anterior
 next_day = Día siguiente
 day_label = {weekday}, {date}
-now = Ahora
 
 # Screen readers
 details = Detalles

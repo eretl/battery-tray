@@ -37,7 +37,7 @@ alert_full = 已充满电，可以拔下充电器了。
 off = 关
 on = 开
 
-# Battery history ("{}" is a duration or a number of hours)
+# Battery history ("{}" is a duration)
 history = 历史记录
 no_history = 使用电池后，此处会显示图表。
 time_left = 约剩 {}
@@ -45,15 +45,13 @@ time_full = {}后充满
 unit_d = 天
 unit_h = 小时
 unit_min = 分钟
-hours_ago = {} 小时前
-# History chart: time span switch, day navigation. day_label: {weekday} and {date} come from Windows.
-range_24h = 24 小时
+# History chart: day / week switch, day navigation. day_label: {weekday} and {date} come from Windows.
+range_day = 日
 range_week = 7 天
 today = 今天
 previous_day = 前一天
 next_day = 后一天
 day_label = {date} {weekday}
-now = 现在
 
 # Screen readers
 details = 详细信息

@@ -236,7 +236,7 @@ fn langs() -> Vec<&'static str> {
 }
 
 fn base(lang: &'static str, view: View, readings: &'static [Reading]) -> Case<'static> {
-    Case { lang, scale: 1.0, dark: true, accent_taskbar: false, view, readings, expanded: None, update: Status::Idle, scroll: 0.0, span: ui::Span::Hours24 }
+    Case { lang, scale: 1.0, dark: true, accent_taskbar: false, view, readings, expanded: None, update: Status::Idle, scroll: 0.0, span: ui::Span::Day(0) }
 }
 
 /// A week of days ending at `now`, with names as long as Windows gives in the built-in
@@ -316,7 +316,7 @@ fn details_view() {
 fn details_week_and_day_views() {
     let mut cases = Vec::new();
     for lang in langs() {
-        for span in [ui::Span::Week, ui::Span::Day(0), ui::Span::Day(1), ui::Span::Day(6)] {
+        for span in [ui::Span::Day(0), ui::Span::Week, ui::Span::Day(1), ui::Span::Day(6)] {
             for (scale, dark) in [(1.0, true), (1.5, false), (2.0, true)] {
                 cases.push(Case { span, scale, dark, ..base(lang, View::Details(0), devices(1)) });
             }
@@ -328,42 +328,43 @@ fn details_week_and_day_views() {
 }
 
 #[test]
-fn week_chart_has_a_button_per_day_and_day_chart_steps_through_them() {
+fn details_open_on_today_with_a_switch_to_the_week() {
     use ui::{Action, Span};
     let actions = |span| render(&Case { span, ..base("en", View::Details(0), devices(0)) }).out.targets.iter().map(|t| t.action).collect::<Vec<_>>();
-    let switch = [Action::Span(Span::Hours24), Action::Span(Span::Week)];
-    let a = actions(Span::Hours24);
-    assert!(switch.iter().all(|s| a.contains(s)), "the 24 h / 7 days switch");
-    assert!(!a.iter().any(|a| matches!(a, Action::Span(Span::Day(_)))), "no day buttons in the 24 h chart");
-    // Week: the days oldest first (left to right, and in Tab order).
+    assert_eq!(Span::default(), Span::Day(0), "details open on today");
+    for span in [Span::Day(0), Span::Day(3), Span::Week] {
+        let a = actions(span);
+        assert!(a.contains(&Action::Week(false)) && a.contains(&Action::Week(true)), "{span:?}: the Day / 7 days switch");
+    }
+    // Week: a button per day, oldest first (left to right, and in Tab order).
     let days: Vec<_> = actions(Span::Week).into_iter().filter_map(|a| if let Action::Span(Span::Day(n)) = a { Some(n) } else { None }).collect();
     assert_eq!(days, vec![6, 5, 4, 3, 2, 1, 0]);
     // Day: previous (older) and next (newer), neither past the week's ends.
-    let steps = |n| actions(Span::Day(n)).into_iter().filter(|a| matches!(a, Action::Span(Span::Day(_)))).collect::<Vec<_>>();
+    let steps = |n| actions(Span::Day(n)).into_iter().filter(|a| matches!(a, Action::Span(_))).collect::<Vec<_>>();
+    assert_eq!(steps(0), vec![Action::Span(Span::Day(1))], "today: only the day before");
     assert_eq!(steps(3), vec![Action::Span(Span::Day(4)), Action::Span(Span::Day(2))]);
-    assert_eq!(steps(0), vec![Action::Span(Span::Day(1))], "today: no next day");
     assert_eq!(steps(6), vec![Action::Span(Span::Day(5))], "a week ago: no earlier day");
 }
 
 #[test]
 fn day_chart_shows_that_day_and_its_name() {
-    let r = render(&Case { span: ui::Span::Day(2), ..base("en", View::Details(0), devices(0)) });
-    let texts: Vec<&str> = r.shown.runs.iter().map(|t| t.text.as_str()).collect();
-    assert!(texts.contains(&"mer., 30 septembre"), "the day's name: {texts:?}");
+    let texts = |span| render(&Case { span, ..base("en", View::Details(0), devices(0)) }).shown.runs.iter().map(|t| t.text.clone()).collect::<Vec<_>>();
+    let today = texts(ui::Span::Day(0));
+    assert!(today.contains(&i18n::tr().today.to_string()), "today is named: {today:?}");
+    let day = texts(ui::Span::Day(2));
+    assert!(day.contains(&"mer., 30 septembre".to_string()), "the day's name: {day:?}");
     for hour in ["0:00", "12:00", "24:00"] {
-        assert!(texts.contains(&hour), "{hour} on the time axis");
+        assert!(day.contains(&hour.to_string()), "{hour} on the time axis");
     }
-    assert!(!texts.contains(&i18n::tr().now), "a past day doesn't end at now");
-    let week = render(&Case { span: ui::Span::Week, ..base("en", View::Details(0), devices(0)) });
-    let texts: Vec<&str> = week.shown.runs.iter().map(|t| t.text.as_str()).collect();
+    let week = texts(ui::Span::Week);
     for d in ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"] {
-        assert!(texts.contains(&d), "{d} under its column");
+        assert!(week.contains(&d.to_string()), "{d} under its column");
     }
 }
 
-/// Without local days (clock unavailable) the chart is the last 24 h, without a switch.
+/// Without local days (the clock can't say) the chart is empty and has no controls.
 #[test]
-fn no_days_means_the_24_hour_chart() {
+fn no_days_means_an_empty_chart() {
     i18n::set_test_language("en");
     let (_, theme) = flyout_theme(&sys_theme(true, false, 0x0078D4));
     let readings = everyday();
@@ -394,8 +395,8 @@ fn no_days_means_the_24_hour_chart() {
     };
     let mut c = Canvas::new(ui::FLYOUT_W as usize, ui::details_height() as usize);
     let out = ui::render_flyout(&mut c, 1.0, &theme, false, &model);
-    assert!(!out.targets.iter().any(|t| matches!(t.action, ui::Action::Span(_))));
-    assert!(c.runs.iter().any(|t| t.text == i18n::tr().now));
+    assert!(!out.targets.iter().any(|t| matches!(t.action, ui::Action::Span(_) | ui::Action::Week(_))));
+    assert!(c.runs.iter().any(|t| t.text == i18n::tr().no_history));
 }
 
 #[test]
