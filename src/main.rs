@@ -19,6 +19,9 @@ mod a11y;
 #[cfg(feature = "dev")]
 mod dev;
 mod devices;
+mod alerts;
+#[cfg(test)]
+mod tests;
 mod history;
 mod icons;
 mod toast;
@@ -112,15 +115,10 @@ struct App {
     /// whether its timer runs.
     pulse: u8,
     pulsing: bool,
-    /// Lowest alert threshold already notified per device (reset when charging/recovered).
-    alerted: std::collections::HashMap<String, u8>,
-    /// "Remind me later" from a notification: when to alert the device again.
-    remind: std::collections::HashMap<String, Instant>,
+    /// Notification state per device (see `alerts.rs`).
+    alerts: alerts::Alerts,
     /// Devices with the fully-charged notification on ("FullAlerts").
     full_alerts: Vec<String>,
-    /// Devices already notified as full for this charge, and devices seen charging.
-    full_done: std::collections::HashSet<String>,
-    was_charging: std::collections::HashSet<String>,
     /// Device whose notification options are open in Settings.
     expanded: Option<usize>,
     theme: SysTheme,
@@ -265,7 +263,7 @@ fn set_startup(on: bool) {
 }
 
 /// Alert level used for devices without their own setting.
-const DEFAULT_ALERT: u8 = 20;
+const DEFAULT_ALERT: u8 = alerts::DEFAULT_LEVEL;
 const ALERT_CHOICES: [u8; 8] = [0, 10, 15, 20, 25, 30, 40, 50];
 
 /// "AlertLevels": lines of "name<TAB>level". Devices from the older "NoAlerts" list are off.
@@ -329,7 +327,7 @@ fn choose_alert_level(hwnd: HWND, i: usize) {
         let lines: Vec<String> = a.alert_levels.iter().map(|(n, l)| format!("{n}\t{l}")).collect();
         save_list("AlertLevels", &lines);
         save_list("NoAlerts", &[]);
-        a.alerted.remove(&name); // re-evaluate against the new level
+        a.alerts.alerted.remove(&name); // re-evaluate against the new level
     });
 }
 
@@ -384,7 +382,12 @@ fn toggle_name(list: &mut Vec<String>, name: &str) {
 
 /// Lowest battery among connected devices (used when nothing is pinned).
 fn lowest(app: &App) -> Option<&Reading> {
-    app.readings.iter().filter(|r| r.state.is_some() && !app.hidden.contains(&r.name)).min_by_key(|r| r.state.map(|s| s.level))
+    lowest_of(&app.readings, &app.hidden)
+}
+
+/// The connected, not hidden device with the lowest battery (the automatic tray icon).
+fn lowest_of<'a>(readings: &'a [Reading], hidden: &[String]) -> Option<&'a Reading> {
+    readings.iter().filter(|r| r.state.is_some() && !hidden.contains(&r.name)).min_by_key(|r| r.state.map(|s| s.level))
 }
 
 // ------------------------------------------------------------ tray icon ---
@@ -455,26 +458,51 @@ struct TrayEntry {
     drawn: Option<(Option<Kind>, Option<String>, Option<State>, ui::TrayStyle, SysTheme, i32)>,
 }
 
-fn clamp_tip(mut tip: String) -> String {
-    let mut cut = tip.len().min(127);
-    while !tip.is_char_boundary(cut) {
-        cut -= 1;
+/// Fits a tooltip into Windows' buffer: 127 UTF-16 units (plus the terminating zero).
+/// Drops whole lines from the end, so no device's line is cut in the middle; a single
+/// line that is too long is cut at a character boundary.
+fn clamp_tip(tip: String) -> String {
+    const MAX: usize = 127;
+    let units = |s: &str| s.encode_utf16().count();
+    if units(&tip) <= MAX {
+        return tip;
     }
-    tip.truncate(cut);
-    tip
+    let mut out = String::new();
+    for line in tip.lines() {
+        let extra = units(line) + usize::from(!out.is_empty());
+        if units(&out) + extra > MAX {
+            break;
+        }
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(line);
+    }
+    if out.is_empty() {
+        // One long line: as many whole characters as fit.
+        let mut n = 0;
+        out = tip.chars().take_while(|c| { n += c.len_utf16(); n <= MAX }).collect();
+    }
+    out
 }
 
 /// One tray icon per pinned, connected device, or a single automatic one otherwise.
-fn update_tray(app: &mut App) {
-    let mut wanted: Vec<String> = app
-        .pinned
+/// Keys of the tray icons to show: each pinned device that is connected and not hidden,
+/// in pin order, or `""` (one automatic icon) if there is none.
+fn tray_keys(pinned: &[String], hidden: &[String], readings: &[Reading]) -> Vec<String> {
+    let mut wanted: Vec<String> = pinned
         .iter()
-        .filter(|p| !app.hidden.contains(p) && app.readings.iter().any(|r| &r.name == *p && r.state.is_some()))
+        .filter(|p| !hidden.contains(p) && readings.iter().any(|r| &r.name == *p && r.state.is_some()))
         .cloned()
         .collect();
     if wanted.is_empty() {
         wanted.push(String::new());
     }
+    wanted
+}
+
+fn update_tray(app: &mut App) {
+    let wanted = tray_keys(&app.pinned, &app.hidden, &app.readings);
 
     app.trays.retain(|t| wanted.contains(&t.key));
     for (i, key) in wanted.iter().enumerate() {
@@ -946,7 +974,7 @@ fn perform(hwnd: HWND, action: ui::Action) {
                 let Some(name) = a.readings.get(i).map(|r| r.name.clone()) else { return };
                 toggle_name(&mut a.full_alerts, &name);
                 save_list("FullAlerts", &a.full_alerts);
-                a.full_done.remove(&name);
+                a.alerts.full_done.remove(&name);
             });
         }
         Pin(i) | Show(i) => {
@@ -1436,67 +1464,14 @@ unsafe extern "system" fn flyout_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
 
 /// Windows notification when a device drops to its alert level (20 % by default) and again
 /// at half that level, once each per discharge. Level 0 turns alerts off for a device.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Alert {
-    Low,
-    Critical,
-    Full,
-}
-
 fn check_alerts(a: &mut App) {
-    // Snoozed alerts that are due fire again (if the device is still low).
-    let now = Instant::now();
-    let due: Vec<String> = a.remind.iter().filter(|(_, t)| now >= **t).map(|(n, _)| n.clone()).collect();
-    for n in due {
-        a.remind.remove(&n);
-        a.alerted.remove(&n);
+    let levels = a.alert_levels.clone();
+    let level_of = |name: &str| levels.iter().find(|(n, _)| n == name).map_or(DEFAULT_ALERT, |&(_, l)| l);
+    let out = a.alerts.check(&a.readings, level_of, &a.full_alerts, Instant::now());
+    for name in &out.clear {
+        toast::remove(name); // charging (or alerts off): the alert is over
     }
-    let mut fire = Vec::new();
-    for r in &a.readings {
-        let Some(st) = r.state else { continue };
-        // Fully charged: once per charge, when a device seen charging reaches 100% (some
-        // report "charging" until unplugged, some stop charging at full).
-        if st.charging {
-            a.was_charging.insert(r.name.clone());
-        }
-        if st.level < 95 {
-            a.full_done.remove(&r.name);
-            if !st.charging {
-                a.was_charging.remove(&r.name);
-            }
-        }
-        if st.level >= 100
-            && a.was_charging.contains(&r.name)
-            && a.full_alerts.contains(&r.name)
-            && a.full_done.insert(r.name.clone())
-        {
-            fire.push((r.clone(), st, Alert::Full));
-        }
-        let level = alert_level(a, &r.name);
-        if st.charging || level == 0 || st.level > level + 5 {
-            // `|`, not `||`: both entries must go.
-            if a.alerted.remove(&r.name).is_some() | a.remind.remove(&r.name).is_some() {
-                toast::remove(&r.name); // charging (or alerts off): the alert is over
-            }
-            continue;
-        }
-        if a.remind.contains_key(&r.name) {
-            continue; // snoozed
-        }
-        let critical = level / 2;
-        let threshold = if st.level <= critical && critical >= 5 {
-            critical
-        } else if st.level <= level {
-            level
-        } else {
-            continue;
-        };
-        let done = a.alerted.get(&r.name).copied().unwrap_or(u8::MAX);
-        if threshold < done {
-            a.alerted.insert(r.name.clone(), threshold);
-            fire.push((r.clone(), st, if threshold < level { Alert::Critical } else { Alert::Low }));
-        }
-    }
+    let fire = out.fire;
     let Some(icon) = a.trays.first() else { return };
     let size = unsafe { GetSystemMetrics(SM_CXICON) }.max(32);
     let t = tray_theme(&a.theme);
@@ -1505,13 +1480,13 @@ fn check_alerts(a: &mut App) {
     for (r, st, kind) in fire {
         let tr = i18n::tr();
         let body = match kind {
-            Alert::Low => tr.alert_low,
-            Alert::Critical => tr.alert_critical,
-            Alert::Full => tr.alert_full,
+            alerts::Alert::Low => tr.alert_low,
+            alerts::Alert::Critical => tr.alert_critical,
+            alerts::Alert::Full => tr.alert_full,
         };
         let title = format!("{}: {}%", r.name, st.level);
         let big = ui::tray_icon(64, Some(r.kind), Some(&r.name), Some(st), a.tray_style, 1.0, &toast_theme);
-        if !toast::show(a.hwnd, &r.name, &title, body, (&big, 64), kind != Alert::Full) {
+        if !toast::show(a.hwnd, &r.name, &title, body, (&big, 64), kind != alerts::Alert::Full) {
             let px = ui::tray_icon(size as usize, Some(r.kind), Some(&r.name), Some(st), a.tray_style, 1.0, &t);
             icon.icon.balloon(&title, body, Some((&px, size)));
         }
@@ -1572,7 +1547,7 @@ unsafe extern "system" fn app_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 let name = *Box::from_raw(lparam as *mut String);
                 match wparam {
                     toast::SNOOZE => {
-                        with_app(|a| a.remind.insert(name, Instant::now() + Duration::from_secs(30 * 60)));
+                        with_app(|a| a.alerts.snooze(&name, Instant::now()));
                     }
                     _ => {
                         // Open the flyout (toggle_flyout would close an open one).
@@ -1866,11 +1841,8 @@ fn main() {
             tray_style: load_tray_style(),
             pulse: PULSE_STEPS,
             pulsing: false,
-            alerted: Default::default(),
-            remind: Default::default(),
+            alerts: Default::default(),
             full_alerts: load_list("FullAlerts"),
-            full_done: Default::default(),
-            was_charging: Default::default(),
             expanded: None,
             theme: read_theme(),
             flyout: null_mut(),

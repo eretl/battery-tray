@@ -710,7 +710,7 @@ impl Ctx<'_> {
                 let fill = st.fill;
                 let stroke = st.stroke;
                 if let Paint::Lum(l) = fill {
-                    let cov = self.cover(&shape, |pts, p| winding(pts, p, st.evenodd));
+                    let cov = self.cover(&shape, st.evenodd);
                     out = Layer { v: cov.iter().map(|a| a * if in_mask { l } else { 1.0 }).collect(), a: cov };
                 }
                 if let Paint::Lum(l) = stroke {
@@ -764,9 +764,10 @@ impl Ctx<'_> {
 
     /// Coverage of the filled subpaths (4×4 samples per pixel). Open subpaths are filled as
     /// if closed, as SVG does.
-    fn cover(&self, shape: &Shape, inside: impl Fn(&[Vec<Pt>], Pt) -> bool) -> Vec<f32> {
+    fn cover(&self, shape: &Shape, evenodd: bool) -> Vec<f32> {
         let contours: Vec<Vec<Pt>> = shape.subpaths.iter().map(|(p, _)| p.iter().map(|&q| self.px(q)).collect()).collect();
-        self.sample(&contours, |p| inside(&contours, p))
+        let refs: Vec<&[Pt]> = contours.iter().map(Vec::as_slice).collect();
+        crate::ui::scan_coverage(&refs, evenodd, 0, 0, self.n, self.n)
     }
 
     /// Coverage of the stroked subpaths: within `half` (user units) of a segment.
@@ -815,28 +816,6 @@ impl Ctx<'_> {
         }
         cov
     }
-}
-
-/// Whether `p` is inside the contours (non-zero or even-odd rule).
-fn winding(contours: &[Vec<Pt>], p: Pt, evenodd: bool) -> bool {
-    let mut w = 0i32;
-    for c in contours {
-        if c.len() < 3 {
-            continue;
-        }
-        let mut j = c.len() - 1;
-        for i in 0..c.len() {
-            let (a, b) = (c[j], c[i]);
-            if (a.1 <= p.1) != (b.1 <= p.1) {
-                let x = a.0 + (p.1 - a.1) * (b.0 - a.0) / (b.1 - a.1);
-                if p.0 < x {
-                    w += if b.1 > a.1 { 1 } else { -1 };
-                }
-            }
-            j = i;
-        }
-    }
-    if evenodd { w % 2 != 0 } else { w != 0 }
 }
 
 fn dist2(p: Pt, a: Pt, b: Pt) -> f32 {

@@ -7,6 +7,7 @@
 //! `cs.lang`); `BATTERY_TRAY_LANG` overrides it.
 
 use std::collections::HashMap;
+#[cfg(not(test))]
 use std::sync::OnceLock;
 
 /// Built-in languages: (code, file contents).
@@ -27,6 +28,10 @@ macro_rules! strings {
         }
 
         impl Strings {
+            /// Tests: every key the app uses.
+            #[cfg(test)]
+            pub const KEYS: &'static [&'static str] = &[$(stringify!($key)),*];
+
             fn from(lang: &HashMap<String, &'static str>, en: &HashMap<String, &'static str>) -> Self {
                 Strings {
                     $($key: lang
@@ -59,6 +64,7 @@ fn parse(text: &'static str) -> HashMap<String, &'static str> {
 }
 
 /// A language file from the `lang` folder next to the exe, if there is one.
+#[cfg_attr(test, allow(dead_code))]
 fn external(code: &str) -> Option<&'static str> {
     let dir = std::env::current_exe().ok()?.parent()?.join("lang");
     let text = std::fs::read_to_string(dir.join(format!("{code}.lang"))).ok()?;
@@ -76,6 +82,7 @@ unsafe extern "system" {
 }
 
 /// The Windows display language as a BCP 47 tag, e.g. "cs-CZ".
+#[cfg_attr(test, allow(dead_code))]
 fn windows_language() -> String {
     const MUI_LANGUAGE_NAME: u32 = 0x8;
     let mut num = 0u32;
@@ -90,7 +97,44 @@ fn windows_language() -> String {
     String::from_utf16_lossy(&buf[..(n.max(1) - 1) as usize])
 }
 
+// Tests: the language of this thread (each test runs on its own thread); English unless
+// `set_test_language` chose another.
+#[cfg(test)]
+thread_local! {
+    static TEST_LANG: std::cell::Cell<Option<&'static Strings>> = const { std::cell::Cell::new(None) };
+}
+
+/// Tests: use built-in language `code` for `tr()` on this thread.
+#[cfg(test)]
+pub fn set_test_language(code: &str) {
+    let en = parse(BUILTIN[0].1);
+    let s: &'static Strings = Box::leak(Box::new(Strings::from(&parse(builtin(code).expect("built-in language")), &en)));
+    TEST_LANG.with(|l| l.set(Some(s)));
+}
+
+/// Tests: the built-in language files, (code, contents).
+#[cfg(test)]
+pub fn builtin_files() -> &'static [(&'static str, &'static str)] {
+    BUILTIN
+}
+
+/// Tests: a language file's keys and values.
+#[cfg(test)]
+pub fn parse_file(text: &'static str) -> HashMap<String, &'static str> {
+    parse(text)
+}
+
 /// Strings for the current language.
+#[cfg(test)]
+pub fn tr() -> &'static Strings {
+    if TEST_LANG.with(|l| l.get()).is_none() {
+        set_test_language("en");
+    }
+    TEST_LANG.with(|l| l.get()).expect("set above")
+}
+
+/// Strings for the current language.
+#[cfg(not(test))]
 pub fn tr() -> &'static Strings {
     static S: OnceLock<Strings> = OnceLock::new();
     S.get_or_init(|| {

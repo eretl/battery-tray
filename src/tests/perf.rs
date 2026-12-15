@@ -1,0 +1,134 @@
+//! Performance budgets. Checked only in release builds (`cargo test --release`), the way
+//! the app ships; debug builds are 10–50× slower. Each budget is about 4× the time
+//! measured on a desktop PC (Ryzen-class, 2026), so slower CI machines pass, but an
+//! accidental redraw loop or a slow path in the renderer does not.
+//! `PERF_REPORT=1 cargo test --release perf -- --test-threads=1 --nocapture` prints the
+//! times; measured when set: tray icon 32 px 0.27 ms, pulse cycle 3.4 ms, main view
+//! 6 ms, settings 12 ms, details 2.4 ms, icons::get 0.4 µs, 200-device alerts 14 µs.
+
+#![cfg_attr(debug_assertions, allow(dead_code, unused_imports))]
+
+use std::time::{Duration, Instant};
+
+use super::{dev, sys_theme};
+use crate::alerts::Alerts;
+use crate::ui::{self, Canvas, FlyoutModel, TrayStyle, View};
+use crate::{Kind, State, flyout_theme, icons, tray_theme};
+
+/// The best time of `f` over `n` runs (after one warm-up run). The best run, not the
+/// average: the other tests run at the same time on every core, and the best run is
+/// the one they slowed down least.
+fn avg(n: u32, mut f: impl FnMut()) -> Duration {
+    f();
+    (0..n)
+        .map(|_| {
+            let t = Instant::now();
+            f();
+            t.elapsed()
+        })
+        .min()
+        .unwrap()
+}
+
+fn within(what: &str, took: Duration, budget: Duration) {
+    if std::env::var_os("PERF_REPORT").is_some() {
+        eprintln!("PERF {what}: {took:?} (budget {budget:?})");
+    }
+    assert!(took <= budget, "{what} took {took:?}, budget {budget:?}");
+}
+
+#[cfg(not(debug_assertions))]
+#[test]
+fn tray_icon_drawing() {
+    let t = tray_theme(&sys_theme(true, false, 0x0078D4));
+    for style in [TrayStyle::Number, TrayStyle::Ring] {
+        for n in [16, 32] {
+            let st = Some(State { level: 64, charging: true });
+            let took = avg(40, || {
+                std::hint::black_box(ui::tray_icon(n, Some(Kind::Gamepad), None, st, style, 0.5, &t));
+            });
+            within(&format!("{style:?} tray icon {n}px"), took, Duration::from_micros(1500));
+        }
+    }
+}
+
+#[cfg(not(debug_assertions))]
+#[test]
+fn charging_pulse_cycle() {
+    // One full pulse cycle (13 frames) at the largest tray size: drawn once, then cached.
+    let t = tray_theme(&sys_theme(true, false, 0x0078D4));
+    let st = Some(State { level: 64, charging: true });
+    let took = avg(5, || {
+        for step in 0..=12 {
+            std::hint::black_box(ui::tray_icon(32, Some(Kind::Headset), None, st, TrayStyle::Number, step as f32 / 12.0, &t));
+        }
+    });
+    within("a pulse cycle", took, Duration::from_millis(15));
+}
+
+#[cfg(not(debug_assertions))]
+#[test]
+fn flyout_frames() {
+    // Hover and scroll redraw the whole flyout: it must stay well under a 60 Hz frame.
+    let (_, theme) = flyout_theme(&sys_theme(true, false, 0x0078D4));
+    let readings: Vec<_> = (0..6).map(|i| dev(Kind::Mouse, &format!("Device {i}"), 10 + i * 15, i % 2 == 0)).collect();
+    let estimates = vec![None; readings.len()];
+    let none: Vec<String> = Vec::new();
+    let update = crate::updater::Status::Idle;
+    for (view, h, name, budget) in [
+        (View::Main, ui::main_height(6), "main view", Duration::from_millis(25)),
+        (View::Settings, ui::settings_height(6, true), "settings", Duration::from_millis(50)),
+        (View::Details(0), ui::details_height(), "details", Duration::from_millis(10)),
+    ] {
+        let s = 2.0;
+        let model = FlyoutModel {
+            view,
+            readings: &readings,
+            status: "",
+            pinned: &none,
+            hidden: &none,
+            alert_levels: &[],
+            default_alert: 20,
+            full_alerts: &none,
+            expanded: Some(0),
+            startup: false,
+            tray_style: TrayStyle::Number,
+            hover: None,
+            pressed: None,
+            focus: None,
+            scroll: 0.0,
+            estimates: &estimates,
+            history: &[],
+            now: 0,
+            update: &update,
+        };
+        let took = avg(10, || {
+            let mut c = Canvas::new((ui::FLYOUT_W * s) as usize, (h * s) as usize);
+            std::hint::black_box(ui::render_flyout(&mut c, s, &theme, false, &model));
+        });
+        within(&format!("{name} at 200%"), took, budget);
+    }
+}
+
+#[cfg(not(debug_assertions))]
+#[test]
+fn icon_lookup_is_cached() {
+    icons::get(Some(Kind::Mouse), Some("Some device"));
+    let took = avg(1000, || {
+        std::hint::black_box(icons::get(Some(Kind::Mouse), Some("Some device")));
+    });
+    within("icons::get", took, Duration::from_micros(5));
+}
+
+#[cfg(not(debug_assertions))]
+#[test]
+fn alert_check_scales() {
+    let readings: Vec<_> = (0..200).map(|i| dev(Kind::Mouse, &format!("D{i}"), (i % 100) as u8, i % 3 == 0)).collect();
+    let mut a = Alerts::default();
+    let took = avg(50, || {
+        std::hint::black_box(a.check(&readings, |_| 20, &[], Instant::now()));
+    });
+    within("alerts for 200 devices", took, Duration::from_micros(100));
+}
+
+

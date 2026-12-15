@@ -1,0 +1,210 @@
+//! What the app decides: notifications, which tray icons exist, tooltips.
+
+use std::time::{Duration, Instant};
+
+use super::{dev, offline};
+use crate::alerts::{Alert, Alerts, Outcome, SNOOZE};
+use crate::{Kind, clamp_tip, describe, lowest_of, tray_keys};
+
+const M: &str = "Mouse";
+
+/// Runs one check with the mouse at `level`, low-battery level 20, full alerts on.
+fn step(a: &mut Alerts, level: u8, charging: bool, now: Instant) -> Outcome {
+    a.check(&[dev(Kind::Mouse, M, level, charging)], |_| 20, &[M.to_string()], now)
+}
+
+fn kinds(o: &Outcome) -> Vec<Alert> {
+    o.fire.iter().map(|f| f.2).collect()
+}
+
+#[test]
+fn low_battery_fires_once_then_critical_once() {
+    let mut a = Alerts::default();
+    let t = Instant::now();
+    assert!(kinds(&step(&mut a, 50, false, t)).is_empty());
+    assert_eq!(kinds(&step(&mut a, 20, false, t)), [Alert::Low]);
+    assert!(kinds(&step(&mut a, 19, false, t)).is_empty(), "no repeat while still low");
+    assert!(kinds(&step(&mut a, 15, false, t)).is_empty());
+    assert_eq!(kinds(&step(&mut a, 10, false, t)), [Alert::Critical], "half the level is critical");
+    assert!(kinds(&step(&mut a, 5, false, t)).is_empty());
+}
+
+#[test]
+fn jumping_straight_to_critical_fires_only_critical() {
+    let mut a = Alerts::default();
+    assert_eq!(kinds(&step(&mut a, 8, false, Instant::now())), [Alert::Critical]);
+}
+
+#[test]
+fn recovery_needs_the_margin_before_alerting_again() {
+    let mut a = Alerts::default();
+    let t = Instant::now();
+    step(&mut a, 20, false, t);
+    // Readings wobble around the level: 25 is within the 5-point margin, no new alert.
+    assert!(kinds(&step(&mut a, 25, false, t)).is_empty());
+    assert!(kinds(&step(&mut a, 20, false, t)).is_empty());
+    // Back above level + margin: the alert is over and removed from the action centre.
+    let o = step(&mut a, 26, false, t);
+    assert_eq!(o.clear, [M]);
+    assert_eq!(kinds(&step(&mut a, 20, false, t)), [Alert::Low], "a new discharge alerts again");
+}
+
+#[test]
+fn charging_ends_the_alert() {
+    let mut a = Alerts::default();
+    let t = Instant::now();
+    step(&mut a, 15, false, t);
+    let o = step(&mut a, 15, true, t);
+    assert!(o.fire.is_empty());
+    assert_eq!(o.clear, [M], "the notification is removed when charging starts");
+    // Unplugged while still low: alerts again.
+    assert_eq!(kinds(&step(&mut a, 15, false, t)), [Alert::Low]);
+}
+
+#[test]
+fn nothing_to_clear_without_an_alert() {
+    let mut a = Alerts::default();
+    let o = step(&mut a, 80, true, Instant::now());
+    assert!(o.clear.is_empty(), "no toast::remove calls for devices that never alerted");
+}
+
+#[test]
+fn snooze_waits_thirty_minutes() {
+    let mut a = Alerts::default();
+    let t = Instant::now();
+    step(&mut a, 18, false, t);
+    a.snooze(M, t);
+    assert!(kinds(&step(&mut a, 17, false, t + Duration::from_secs(60))).is_empty());
+    assert!(kinds(&step(&mut a, 16, false, t + SNOOZE - Duration::from_secs(1))).is_empty());
+    assert_eq!(kinds(&step(&mut a, 16, false, t + SNOOZE)), [Alert::Low], "reminds when due");
+}
+
+#[test]
+fn snooze_is_cancelled_by_charging() {
+    // Regression: `||` left the snooze behind, so the next discharge stayed silent.
+    let mut a = Alerts::default();
+    let t = Instant::now();
+    step(&mut a, 18, false, t);
+    a.snooze(M, t);
+    step(&mut a, 18, true, t);
+    assert!(a.remind.is_empty() && a.alerted.is_empty());
+    assert_eq!(kinds(&step(&mut a, 18, false, t)), [Alert::Low]);
+}
+
+#[test]
+fn level_off_never_alerts() {
+    let mut a = Alerts::default();
+    let o = a.check(&[dev(Kind::Mouse, M, 3, false)], |_| 0, &[], Instant::now());
+    assert!(o.fire.is_empty());
+}
+
+#[test]
+fn low_levels_have_no_critical_step() {
+    // Level 8: half is 4, below the 5% floor, so only the low alert.
+    let mut a = Alerts::default();
+    let t = Instant::now();
+    let check = |a: &mut Alerts, l| kinds(&a.check(&[dev(Kind::Mouse, M, l, false)], |_| 8, &[], t));
+    assert_eq!(check(&mut a, 8), [Alert::Low]);
+    assert!(check(&mut a, 3).is_empty());
+}
+
+#[test]
+fn disconnected_devices_are_ignored() {
+    let mut a = Alerts::default();
+    let o = a.check(&[offline(Kind::Mouse, M)], |_| 20, &[M.to_string()], Instant::now());
+    assert!(o.fire.is_empty() && o.clear.is_empty());
+}
+
+#[test]
+fn fully_charged_once_per_charge() {
+    let mut a = Alerts::default();
+    let t = Instant::now();
+    step(&mut a, 90, true, t);
+    assert_eq!(kinds(&step(&mut a, 100, true, t)), [Alert::Full]);
+    assert!(kinds(&step(&mut a, 100, true, t)).is_empty(), "only once");
+    assert!(kinds(&step(&mut a, 97, false, t)).is_empty());
+    // Used below 95 %, charged again: notifies again.
+    step(&mut a, 60, false, t);
+    step(&mut a, 80, true, t);
+    assert_eq!(kinds(&step(&mut a, 100, true, t)), [Alert::Full]);
+}
+
+#[test]
+fn fully_charged_when_device_stops_reporting_charging_at_100() {
+    let mut a = Alerts::default();
+    let t = Instant::now();
+    step(&mut a, 98, true, t);
+    assert_eq!(kinds(&step(&mut a, 100, false, t)), [Alert::Full]);
+}
+
+#[test]
+fn fully_charged_needs_a_charge_and_the_option() {
+    let t = Instant::now();
+    let mut a = Alerts::default();
+    assert!(kinds(&step(&mut a, 100, false, t)).is_empty(), "a full device that never charged");
+    let mut b = Alerts::default();
+    b.check(&[dev(Kind::Mouse, M, 90, true)], |_| 20, &[], t);
+    let o = b.check(&[dev(Kind::Mouse, M, 100, true)], |_| 20, &[], t);
+    assert!(o.fire.is_empty(), "option off");
+}
+
+#[test]
+fn alerts_are_per_device() {
+    let mut a = Alerts::default();
+    let t = Instant::now();
+    let r = [dev(Kind::Mouse, "A", 15, false), dev(Kind::Headset, "B", 15, false)];
+    let o = a.check(&r, |n| if n == "B" { 0 } else { 20 }, &[], t);
+    assert_eq!(o.fire.len(), 1);
+    assert_eq!(o.fire[0].0.name, "A");
+}
+
+// ---------------------------------------------------------------- tray ---
+
+#[test]
+fn tray_shows_pinned_connected_devices_in_pin_order() {
+    let r = [dev(Kind::Mouse, "A", 50, false), dev(Kind::Headset, "B", 40, false), offline(Kind::Gamepad, "C")];
+    let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+    assert_eq!(tray_keys(&[], &[], &r), [""], "nothing pinned: one automatic icon");
+    assert_eq!(tray_keys(&s(&["B", "A"]), &[], &r), ["B", "A"]);
+    assert_eq!(tray_keys(&s(&["A", "C"]), &[], &r), ["A"], "disconnected pinned devices have no icon");
+    assert_eq!(tray_keys(&s(&["A"]), &s(&["A"]), &r), [""], "hidden devices have no icon");
+}
+
+#[test]
+fn automatic_icon_shows_lowest_visible_connected_device() {
+    let r = [dev(Kind::Mouse, "A", 50, false), dev(Kind::Headset, "B", 10, false), offline(Kind::Gamepad, "C")];
+    assert_eq!(lowest_of(&r, &[]).map(|r| r.name.as_str()), Some("B"));
+    assert_eq!(lowest_of(&r, &["B".into()]).map(|r| r.name.as_str()), Some("A"));
+    assert!(lowest_of(&[offline(Kind::Mouse, "X")], &[]).is_none());
+}
+
+#[test]
+fn tooltips_describe_state() {
+    assert_eq!(describe(&dev(Kind::Mouse, "G305", 55, false)), "G305: 55%");
+    assert_eq!(describe(&dev(Kind::Mouse, "G305", 55, true)), "G305: 55%, charging");
+    assert_eq!(describe(&offline(Kind::Mouse, "G305")), "G305: not connected");
+}
+
+/// The tooltip buffer is 128 UTF-16 units including the terminating zero.
+fn utf16_len(s: &str) -> usize {
+    s.encode_utf16().count()
+}
+
+#[test]
+fn long_tooltips_fit_and_keep_whole_lines() {
+    let line = |i: usize| format!("Wireless device number {i}: 55%, charging");
+    let tip = (0..6).map(line).collect::<Vec<_>>().join("\n");
+    let c = clamp_tip(tip.clone());
+    assert!(utf16_len(&c) <= 127);
+    assert!(c.lines().all(|l| (0..6).any(|i| line(i) == l)), "no line is cut in the middle: {c:?}");
+    assert!(c.lines().count() >= 2);
+}
+
+#[test]
+fn non_latin_tooltips_are_not_cut_short() {
+    // 3-byte characters: a byte limit would keep only a third of what fits.
+    let tip = "无线耳机：55%，正在充电\n".repeat(8);
+    let c = clamp_tip(tip);
+    assert!(utf16_len(&c) <= 127);
+    assert!(utf16_len(&c) >= 100, "uses the space Windows allows ({} of 127)", utf16_len(&c));
+}

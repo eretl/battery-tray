@@ -14,6 +14,13 @@ cargo build --release
 cargo test --release
 ```
 
+`cargo test --release` runs the test suite: alert and tray behaviour, every flyout view
+rendered offscreen in every language, scale and theme (text inside the window, no
+overlaps, contrast, click target size), language file completeness, and performance
+budgets (release builds only). See the wiki's
+[Testing](https://github.com/eretl/battery-tray/wiki/Testing) page. Every change updates
+the tests with it.
+
 The exe is written to `target\release\battery-tray.exe`. The C runtime is linked
 statically (see `.cargo/config.toml`), so the exe runs on its own. `build.rs` embeds the
 icon (`assets/app.ico`) and version information from `Cargo.toml`.

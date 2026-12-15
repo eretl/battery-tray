@@ -145,19 +145,135 @@ pub fn ellipsize(f: &FontVec, size: f32, s: &str, max_w: f32) -> String {
 
 // --------------------------------------------------------------- canvas ---
 
+/// Coverage (0..=1) of the pixels in the box (`bx`, `by`, `bw` × `bh`) by closed contours,
+/// with 4×4 samples per pixel, by the even-odd or non-zero rule. Scanline: per sample row
+/// the edge crossings are sorted and the samples between them counted, so the cost grows
+/// with rows × edges instead of samples × edges.
+pub fn scan_coverage(contours: &[&[(f32, f32)]], evenodd: bool, bx: i32, by: i32, bw: usize, bh: usize) -> Vec<f32> {
+    let mut cov = vec![0.0f32; bw * bh];
+    let mut xs: Vec<(f32, i32)> = Vec::new();
+    let samples = (bw * 4) as i32;
+    for row in 0..bh {
+        for sy in 0..4 {
+            let y = (by + row as i32) as f32 + (sy as f32 + 0.5) / 4.0;
+            xs.clear();
+            for c in contours {
+                let n = c.len();
+                if n < 3 {
+                    continue;
+                }
+                let mut j = n - 1;
+                for i in 0..n {
+                    let (a, b) = (c[j], c[i]);
+                    if (a.1 <= y) != (b.1 <= y) {
+                        xs.push((a.0 + (y - a.1) * (b.0 - a.0) / (b.1 - a.1), if b.1 > a.1 { 1 } else { -1 }));
+                    }
+                    j = i;
+                }
+            }
+            if xs.len() < 2 {
+                continue;
+            }
+            xs.sort_unstable_by(|p, q| p.0.total_cmp(&q.0));
+            let mut wind = 0;
+            for k in 0..xs.len() - 1 {
+                wind = if evenodd { wind ^ 1 } else { wind + xs[k].1 };
+                if wind == 0 {
+                    continue;
+                }
+                // Samples whose centre lies in [xs[k], xs[k + 1]).
+                let s0 = (((xs[k].0 - bx as f32) * 4.0 - 0.5).ceil() as i32).max(0);
+                let s1 = (((xs[k + 1].0 - bx as f32) * 4.0 - 0.5).ceil() as i32).min(samples);
+                for sx in s0..s1 {
+                    cov[row * bw + (sx / 4) as usize] += 1.0 / 16.0;
+                }
+            }
+        }
+    }
+    cov
+}
+
+/// Straight colour `top` laid over straight colour `under`, as one straight colour.
+pub fn over(top: Rgba, under: Rgba) -> Rgba {
+    let a = top[3] + under[3] * (1.0 - top[3]);
+    if a <= 0.0 {
+        return [0.0; 4];
+    }
+    let mix = |i: usize| (top[i] * top[3] + under[i] * under[3] * (1.0 - top[3])) / a;
+    [mix(0), mix(1), mix(2), a]
+}
+
+/// A stored pixel as premultiplied 0..=1 floats.
+#[inline]
+fn unpack(p: [u8; 4]) -> [f32; 4] {
+    const K: f32 = 1.0 / 255.0;
+    [p[0] as f32 * K, p[1] as f32 * K, p[2] as f32 * K, p[3] as f32 * K]
+}
+
+/// Premultiplied 0..=1 floats as a stored pixel (rounded; `as u8` saturates).
+#[inline]
+fn pack(p: [f32; 4]) -> [u8; 4] {
+    [(p[0] * 255.0 + 0.5) as u8, (p[1] * 255.0 + 0.5) as u8, (p[2] * 255.0 + 0.5) as u8, (p[3] * 255.0 + 0.5) as u8]
+}
+
 pub struct Canvas {
     pub w: usize,
     pub h: usize,
-    px: Vec<[f32; 4]>, // premultiplied
+    /// Premultiplied RGBA, 8 bits per channel (4 bytes a pixel, as Windows' bitmaps:
+    /// a 200 % flyout frame is ~4 MB, not 16 MB as with floats). Maths is done in f32.
+    px: Vec<[u8; 4]>,
+    /// Tests: every piece of text drawn, for layout and contrast checks.
+    #[cfg(test)]
+    pub runs: Vec<TextRun>,
+    /// Tests: record text without drawing it (to sample what is behind it).
+    #[cfg(test)]
+    pub hide_text: bool,
+}
+
+/// A piece of text (or a Fluent icon glyph) drawn on a canvas, recorded in test builds.
+#[cfg(test)]
+#[derive(Clone, Debug)]
+pub struct TextRun {
+    pub text: String,
+    /// x, y (top of the em box), width, font size; physical px.
+    pub rect: [f32; 4],
+    pub color: Rgba,
+    /// A Segoe Fluent Icons glyph, not text.
+    pub icon: bool,
 }
 
 impl Canvas {
     pub fn new(w: usize, h: usize) -> Self {
-        Canvas { w, h, px: vec![[0.0; 4]; w * h] }
+        Canvas {
+            w,
+            h,
+            px: vec![[0; 4]; w * h],
+            #[cfg(test)]
+            runs: Vec::new(),
+            #[cfg(test)]
+            hide_text: false,
+        }
+    }
+
+    /// Tests: the straight colour at (x, y) composited over `under`.
+    #[cfg(test)]
+    pub fn pixel_over(&self, x: usize, y: usize, under: Rgba) -> Rgba {
+        let p = unpack(self.px[y.min(self.h - 1) * self.w + x.min(self.w - 1)]);
+        let k = 1.0 - p[3];
+        [p[0] + under[0] * k, p[1] + under[1] * k, p[2] + under[2] * k, 1.0]
     }
 
     /// Draws rows `sy..sy + h` of `src` (same width) over this canvas at row `dy`.
     pub fn composite(&mut self, src: &Canvas, sy: i32, dy: i32, h: i32) {
+        // Tests: keep the text runs whose middle is in the visible band.
+        #[cfg(test)]
+        for r in &src.runs {
+            let y = r.rect[1] - sy as f32 + dy as f32;
+            let mid = y + r.rect[3] / 2.0;
+            if mid >= dy as f32 && mid < (dy + h) as f32 {
+                self.runs.push(TextRun { rect: [r.rect[0], y, r.rect[2], r.rect[3]], ..r.clone() });
+            }
+        }
         for row in 0..h {
             let (s_y, d_y) = (sy + row, dy + row);
             if s_y < 0 || d_y < 0 || s_y >= src.h as i32 || d_y >= self.h as i32 {
@@ -167,12 +283,18 @@ impl Canvas {
             let (so, d_o) = (s_y as usize * src.w, d_y as usize * self.w);
             for x in 0..w {
                 let sp = src.px[so + x];
-                if sp[3] <= 0.0 {
-                    continue;
+                match sp[3] {
+                    0 => continue,
+                    255 => self.px[d_o + x] = sp,
+                    a => {
+                        // Premultiplied "over" in integers: d = s + d * (255 - a) / 255.
+                        let k = 255 - a as u32;
+                        let dp = &mut self.px[d_o + x];
+                        for i in 0..4 {
+                            dp[i] = (sp[i] as u32 + (dp[i] as u32 * k + 127) / 255).min(255) as u8;
+                        }
+                    }
                 }
-                let dp = &mut self.px[d_o + x];
-                let k = 1.0 - sp[3];
-                *dp = [sp[0] + dp[0] * k, sp[1] + dp[1] * k, sp[2] + dp[2] * k, sp[3] + dp[3] * k];
             }
         }
     }
@@ -186,10 +308,9 @@ impl Canvas {
             return;
         }
         let p = &mut self.px[y as usize * self.w + x as usize];
-        for i in 0..3 {
-            p[i] = c[i] * a + p[i] * (1.0 - a);
-        }
-        p[3] = a + p[3] * (1.0 - a);
+        let d = unpack(*p);
+        let k = 1.0 - a;
+        *p = pack([c[0] * a + d[0] * k, c[1] * a + d[1] * k, c[2] * a + d[2] * k, a + d[3] * k]);
     }
 
     fn erase(&mut self, x: i32, y: i32, cov: f32) {
@@ -198,7 +319,7 @@ impl Canvas {
         }
         let k = 1.0 - cov.clamp(0.0, 1.0);
         for v in &mut self.px[y as usize * self.w + x as usize] {
-            *v *= k;
+            *v = (*v as f32 * k + 0.5) as u8;
         }
     }
 
@@ -211,31 +332,18 @@ impl Canvas {
             x1 = x1.max(x);
             y1 = y1.max(y);
         }
-        let inside = |px: f32, py: f32| {
-            let mut ins = false;
-            let mut j = pts.len() - 1;
-            for i in 0..pts.len() {
-                let (xi, yi) = pts[i];
-                let (xj, yj) = pts[j];
-                if (yi > py) != (yj > py) && px < (xj - xi) * (py - yi) / (yj - yi) + xi {
-                    ins = !ins;
-                }
-                j = i;
-            }
-            ins
-        };
-        for py in (y0.floor() as i32)..(y1.ceil() as i32) {
-            for px in (x0.floor() as i32)..(x1.ceil() as i32) {
-                let mut n = 0;
-                for sy in 0..4 {
-                    for sx in 0..4 {
-                        if inside(px as f32 + (sx as f32 + 0.5) / 4.0, py as f32 + (sy as f32 + 0.5) / 4.0) {
-                            n += 1;
-                        }
-                    }
-                }
-                let cov = n as f32 / 16.0;
-                if erase { self.erase(px, py, cov) } else { self.blend(px, py, c, cov) }
+        let bx = (x0.floor() as i32).max(0);
+        let by = (y0.floor() as i32).max(0);
+        let bw = ((x1.ceil() as i32).min(self.w as i32) - bx).max(0) as usize;
+        let bh = ((y1.ceil() as i32).min(self.h as i32) - by).max(0) as usize;
+        if bw == 0 || bh == 0 {
+            return;
+        }
+        let cov = scan_coverage(&[pts], true, bx, by, bw, bh);
+        for (k, &v) in cov.iter().enumerate() {
+            if v > 0.0 {
+                let (px, py) = (bx + (k % bw) as i32, by + (k / bw) as i32);
+                if erase { self.erase(px, py, v) } else { self.blend(px, py, c, v) }
             }
         }
     }
@@ -296,10 +404,22 @@ impl Canvas {
     pub fn ring(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, t: f32, c: Rgba) {
         let r = r.min(w / 2.0).min(h / 2.0);
         let (cx, cy, hw, hh) = (x + w / 2.0, y + h / 2.0, w / 2.0 - r, h / 2.0 - r);
-        for py in (y.floor() as i32)..(y + h).ceil() as i32 {
-            for px in (x.floor() as i32)..(x + w).ceil() as i32 {
+        // Inside the band (deeper than t + 1.5 px from the edge) nothing is drawn: rows in
+        // the straight part skip that middle span instead of visiting every pixel of the box.
+        let inner = w / 2.0 - t - 1.5;
+        for py in ((y.floor() as i32).max(0))..((y + h).ceil() as i32).min(self.h as i32) {
+            let qy = (py as f32 + 0.5 - cy).abs() - hh;
+            let (xa, xb) = ((x.floor() as i32).max(0), ((x + w).ceil() as i32).min(self.w as i32));
+            // Deep inside: in the straight rows (qy <= 0) everything nearer the middle than
+            // `inner`; in the rounded rows only the part between the corners (|qx| <= 0).
+            let half = if qy <= 0.0 { inner } else { hw };
+            let (sa, sb) = if qy < r - t - 1.5 && half > 0.0 {
+                (((cx - half - 0.5).ceil() as i32).clamp(xa, xb), ((cx + half - 0.5).floor() as i32 + 1).clamp(xa, xb))
+            } else {
+                (xb, xb)
+            };
+            for px in (xa..sa).chain(sb.max(sa)..xb) {
                 let qx = (px as f32 + 0.5 - cx).abs() - hw;
-                let qy = (py as f32 + 0.5 - cy).abs() - hh;
                 let d = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt() + qx.max(qy).min(0.0) - r;
                 let cov = (0.5 - d).clamp(0.0, 1.0) * (0.5 + d + t).clamp(0.0, 1.0);
                 self.blend(px, py, c, cov);
@@ -320,21 +440,70 @@ impl Canvas {
         }
         let r = r.min(w / 2.0).min(h / 2.0);
         let (cx, cy, hw, hh) = (x + w / 2.0, y + h / 2.0, w / 2.0 - r, h / 2.0 - r);
-        for py in (y.floor() as i32)..(y + h).ceil() as i32 {
-            for px in (x.floor() as i32)..(x + w).ceil() as i32 {
-                let qx = (px as f32 + 0.5 - cx).abs() - hw;
-                let qy = (py as f32 + 0.5 - cy).abs() - hh;
-                let outside = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt();
-                let d = outside + qx.max(qy).min(0.0) - r;
+        let sdf = |px: i32, qy: f32| {
+            let qx = (px as f32 + 0.5 - cx).abs() - hw;
+            let outside = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt();
+            outside + qx.max(qy).min(0.0) - r
+        };
+        let xa = (x.floor() as i32).max(0);
+        let xb = ((x + w).ceil() as i32).min(self.w as i32);
+        // Pixels at least 1 px inside the straight part horizontally have a coverage that
+        // depends only on the row (qx <= -1): one value for the whole middle span.
+        let ma = ((cx - hw + 0.5).ceil() as i32).max(xa);
+        let mb = ((cx + hw - 1.5).floor() as i32 + 1).min(xb);
+        for py in ((y.floor() as i32).max(0))..((y + h).ceil() as i32).min(self.h as i32) {
+            let qy = (py as f32 + 0.5 - cy).abs() - hh;
+            let (ea, eb) = if ma < mb { (ma, mb) } else { (xb, xb) };
+            for px in (xa..ea).chain(eb..xb) {
                 // Edge coverage, also clipped to the (possibly fractional) box itself.
-                let cov = (0.5 - d).clamp(0.0, 1.0);
-                self.blend(px, py, c, cov);
+                self.blend(px, py, c, (0.5 - sdf(px, qy)).clamp(0.0, 1.0));
             }
+            if ma < mb {
+                self.blend_span(py, ma, mb, c, (0.5 - (qy - r)).clamp(0.0, 1.0));
+            }
+        }
+    }
+
+    /// Blends `c` at coverage `cov` over pixels `x0..x1` of row `y` (all inside the canvas).
+    fn blend_span(&mut self, y: i32, x0: i32, x1: i32, c: Rgba, cov: f32) {
+        let a = c[3] * cov;
+        if a <= 0.0 {
+            return;
+        }
+        let row = y as usize * self.w;
+        let span = &mut self.px[row + x0 as usize..row + x1 as usize];
+        if a >= 1.0 {
+            span.fill(pack([c[0], c[1], c[2], 1.0]));
+            return;
+        }
+        // Integer "over": the source term once, then d * (1 - a) in 8.8 fixed point.
+        let src = pack([c[0] * a, c[1] * a, c[2] * a, a]).map(u32::from);
+        let k = ((1.0 - a) * 256.0 + 0.5) as u32;
+        // Over flat bytes (each channel the same formula) so the loop vectorises.
+        let pat: [u32; 16] = std::array::from_fn(|i| src[i % 4]);
+        let mut chunks = span.as_flattened_mut().chunks_exact_mut(16);
+        for ch in &mut chunks {
+            for i in 0..16 {
+                ch[i] = (pat[i] + ((ch[i] as u32 * k + 128) >> 8)).min(255) as u8;
+            }
+        }
+        for (i, v) in chunks.into_remainder().iter_mut().enumerate() {
+            *v = (pat[i] + ((*v as u32 * k + 128) >> 8)).min(255) as u8;
         }
     }
 
     /// Draws text with its baseline at `baseline`; returns the advance width.
     pub fn text(&mut self, f: &FontVec, size: f32, x: f32, baseline: f32, s: &str, c: Rgba) -> f32 {
+        #[cfg(test)]
+        {
+            let icon = !s.is_empty() && s.chars().all(|ch| ('\u{E000}'..='\u{F8FF}').contains(&ch));
+            let w = measure(f, size, s);
+            let top = baseline - if icon { size } else { 0.75 * size };
+            self.runs.push(TextRun { text: s.to_string(), rect: [x, top, w, size], color: c, icon });
+            if self.hide_text {
+                return w;
+            }
+        }
         layout(f, size, s, |font, id, scale, pen| {
             let g = id.with_scale_and_position(scale, point(x + pen, baseline));
             if let Some(og) = font.outline_glyph(g) {
@@ -361,23 +530,19 @@ impl Canvas {
 
     /// Premultiplied BGRA, as a 32-bit DIB for DWM wants it.
     pub fn to_bgra_premul(&self) -> Vec<u8> {
-        let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-        self.px.iter().flat_map(|p| [q(p[2]), q(p[1]), q(p[0]), q(p[3])]).collect()
+        let mut out = vec![0u8; self.px.len() * 4];
+        for (o, p) in out.chunks_exact_mut(4).zip(&self.px) {
+            o.copy_from_slice(&[p[2], p[1], p[0], p[3]]);
+        }
+        out
     }
 
     /// Straight RGBA, for tray icons.
     pub fn to_rgba(&self) -> Vec<u8> {
-        let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+        let q = |v: u8, a: u8| ((v as u32 * 255 + a as u32 / 2) / a as u32).min(255) as u8;
         self.px
             .iter()
-            .flat_map(|p| {
-                let a = p[3];
-                if a <= 0.0 {
-                    [0, 0, 0, 0]
-                } else {
-                    [q(p[0] / a), q(p[1] / a), q(p[2] / a), q(a)]
-                }
-            })
+            .flat_map(|&[r, g, b, a]| if a == 0 { [0, 0, 0, 0] } else { [q(r, a), q(g, a), q(b, a), a] })
             .collect()
     }
 }
@@ -815,6 +980,10 @@ fn scroll_list(
     let off = (scroll.clamp(0.0, max_scroll) * s).round();
     let band = [y0, y0 + view * s];
     let mut lc = Canvas::new(c.w, (full * s).ceil().max(1.0) as usize);
+    #[cfg(test)]
+    {
+        lc.hide_text = c.hide_text;
+    }
     tg.scrolled = Some((y0 - off, band));
     let mut y = 0.0;
     for i in 0..n {
@@ -843,8 +1012,10 @@ fn subtle(c: &mut Canvas, t: &Theme, r: [f32; 4], radius: f32, (hover, press): (
 }
 
 fn card(c: &mut Canvas, t: &Theme, s: f32, [x, y, w, h]: [f32; 4], hover: bool) {
-    c.rect(x, y, w, h, 8.0 * s, t.card_stroke);
-    c.rect(x + s, y + s, w - 2.0 * s, h - 2.0 * s, 7.0 * s, t.card);
+    // The 1 px stroke as a band, and the inside in one pass with the card colour already
+    // laid over the stroke colour: the same picture as stroke-then-card, one pass fewer.
+    c.ring(x, y, w, h, 8.0 * s, s, t.card_stroke);
+    c.rect(x + s, y + s, w - 2.0 * s, h - 2.0 * s, 7.0 * s, over(t.card, t.card_stroke));
     if hover {
         c.rect(x + s, y + s, w - 2.0 * s, h - 2.0 * s, 7.0 * s, t.hover);
     }
@@ -967,8 +1138,8 @@ fn render_main(c: &mut Canvas, s: f32, t: &Theme, m: &FlyoutModel, tg: &mut Targ
                     c.rect(tx, by, fw, 3.0 * s, 1.5 * s, level_color(t, &st));
                 }
                 None => {
-                    c.text_right(&fo.regular, 14.0 * s, right, y + 27.0 * s, "—", t.text3);
-                    c.text(&fo.regular, 12.0 * s, tx, y + 45.0 * s, tr.not_connected, t.text3);
+                    c.text_right(&fo.regular, 14.0 * s, right, y + 27.0 * s, "—", t.text2);
+                    c.text(&fo.regular, 12.0 * s, tx, y + 45.0 * s, tr.not_connected, t.text2);
                 }
             }
 
@@ -994,7 +1165,7 @@ fn render_main(c: &mut Canvas, s: f32, t: &Theme, m: &FlyoutModel, tg: &mut Targ
     match (lines.next(), lines.next()) {
         (Some(a), Some(b)) => {
             c.text(&fo.regular, 12.0 * s, 16.0 * s, fy + 24.0 * s, &ellipsize(&fo.regular, 12.0 * s, a, max_w), t.text2);
-            c.text(&fo.regular, 12.0 * s, 16.0 * s, fy + 41.0 * s, &ellipsize(&fo.regular, 12.0 * s, b, max_w), t.text3);
+            c.text(&fo.regular, 12.0 * s, 16.0 * s, fy + 41.0 * s, &ellipsize(&fo.regular, 12.0 * s, b, max_w), t.text2);
         }
         (Some(a), None) => {
             c.text(&fo.regular, 12.0 * s, 16.0 * s, fy + 32.0 * s, &ellipsize(&fo.regular, 12.0 * s, a, max_w), t.text2);
@@ -1342,7 +1513,7 @@ fn render_details(c: &mut Canvas, s: f32, t: &Theme, m: &FlyoutModel, i: usize, 
     for (lvl, label) in [(100.0, "100%"), (50.0, "50%"), (0.0, "0%")] {
         let gy = gy1 - (gy1 - gy0) * lvl / 100.0;
         c.rect(gx0, gy, gx1 - gx0, s.max(1.0), 0.0, t.divider);
-        c.text_right(&fo.regular, 12.0 * s, gx0 - 8.0 * s, gy + 4.0 * s, label, t.text3);
+        c.text_right(&fo.regular, 12.0 * s, gx0 - 8.0 * s, gy + 4.0 * s, label, t.text2);
     }
     let span = 24 * 3600;
     let t0 = m.now.saturating_sub(span);
@@ -1351,9 +1522,9 @@ fn render_details(c: &mut Canvas, s: f32, t: &Theme, m: &FlyoutModel, i: usize, 
         let label = tr.hours_ago.replace("{}", &hours.to_string());
         let lw = measure(&fo.regular, 12.0 * s, &label);
         let lx = if k == 0.0 { lx } else { lx - lw / 2.0 };
-        c.text(&fo.regular, 12.0 * s, lx, gy1 + 20.0 * s, &label, t.text3);
+        c.text(&fo.regular, 12.0 * s, lx, gy1 + 20.0 * s, &label, t.text2);
     }
-    c.text_right(&fo.regular, 12.0 * s, gx1, gy1 + 20.0 * s, tr.now, t.text3);
+    c.text_right(&fo.regular, 12.0 * s, gx1, gy1 + 20.0 * s, tr.now, t.text2);
 
     let pos = |smp: &crate::history::Sample| {
         let k = (smp.t.saturating_sub(t0)) as f32 / span as f32;
