@@ -105,6 +105,14 @@ impl Alerts {
     }
 
     /// "Remind me later" was pressed on the device's notification.
+    /// Drops everything known about a device (Settings → Remove device).
+    pub fn forget(&mut self, name: &str) {
+        self.alerted.remove(name);
+        self.remind.remove(name);
+        self.full_done.remove(name);
+        self.was_charging.remove(name);
+    }
+
     pub fn snooze(&mut self, name: &str, now: Instant) {
         self.remind.insert(name.to_string(), now + SNOOZE);
     }

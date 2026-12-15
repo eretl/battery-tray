@@ -49,8 +49,10 @@ pub fn run_tool(args: &[String]) -> bool {
     if let Some(i) = args.iter().position(|a| a == "--render-flyout") {
         let dir = args.get(i + 1).cloned().unwrap_or_else(|| ".".into());
         let scale: f32 = args.get(i + 2).and_then(|v| v.parse().ok()).unwrap_or(1.0);
-        let readings = devices::poll_all(&mut devices::providers(), true);
+        let mut readings = devices::poll_all(&mut devices::providers(), true);
         let hist = history::History::load();
+        // Only devices seen on this PC, as the app lists them (nothing is saved here).
+        keep_known(&mut readings, &mut load_seen(&hist, &load_list("Pinned")));
         let estimates: Vec<Option<String>> =
             readings.iter().map(|r| r.state.and_then(|_| history::estimate_text(&hist, &r.name))).collect();
         let (_, t) = flyout_theme(&read_theme());

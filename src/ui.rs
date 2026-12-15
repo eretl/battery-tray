@@ -836,7 +836,7 @@ const DEVICE_HEAD_H: f32 = 52.0;
 /// Rows of a device card below its header (Notifications, and when expanded its two rows).
 const SUBROW_H: f32 = 48.0;
 const DEVICE_H: f32 = DEVICE_HEAD_H + SUBROW_H;
-const EXPAND_H: f32 = 3.0 * SUBROW_H;
+const EXPAND_H: f32 = 4.0 * SUBROW_H;
 
 /// Devices shown before a list scrolls. In `dev` builds `BATTERY_TRAY_MAX_ROWS` overrides
 /// it, to test scrolling.
@@ -922,6 +922,8 @@ pub enum Action {
     Show(usize),
     /// Toggle whether the pinned tray icon of `readings[i]` stays while it is disconnected.
     KeepOffline(usize),
+    /// Forget `readings[i]`: its settings and history (asks first, in a menu).
+    Remove(usize),
     /// Open the details view of `readings[i]`.
     Details(usize),
     /// Check for updates, or install the update found.
@@ -1341,6 +1343,17 @@ fn render_settings(c: &mut Canvas, s: f32, t: &Theme, m: &FlyoutModel, tg: &mut 
         let label = ellipsize(&fo.regular, 14.0 * s, tr.keep_offline, right - 40.0 * s - 12.0 * s - x - 52.0 * s);
         c.text(&fo.regular, 14.0 * s, x + 52.0 * s, row_cy + 5.0 * s, &label, t.text);
         toggle(c, t, s, right - 40.0 * s, row_cy, crate::keeps_offline_icon(Some(r.kind), &r.name, m.offline_icons), hover);
+
+        // Remove device: a row like a button; asks before forgetting (menu).
+        let dy = dy + SUBROW_H * s;
+        c.rect(x + s, dy, cw - 2.0 * s, s.max(1.0), 0.0, t.divider);
+        let row_cy = dy + SUBROW_H * s / 2.0;
+        let area = [x + 44.0 * s, dy + 8.0 * s, right + 8.0 * s - x - 44.0 * s, SUBROW_H * s - 16.0 * s];
+        let (hover, press) = tg.push(area, 4.0 * s, Action::Remove(i));
+        subtle(c, t, area, 4.0 * s, (hover, press));
+        let label = ellipsize(&fo.regular, 14.0 * s, tr.remove_device, right - 24.0 * s - x - 52.0 * s);
+        c.text(&fo.regular, 14.0 * s, x + 52.0 * s, row_cy + 5.0 * s, &label, t.text);
+        c.glyph('\u{E74D}', 16.0 * s, right - 8.0 * s, row_cy, t.text2);
     });
 
     // Bottom: app settings in a footer band below a full-width divider, set apart from the

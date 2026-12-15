@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use super::{dev, offline};
 use crate::devices::clean_name;
 use crate::alerts::{Alert, Alerts, Outcome, SNOOZE};
-use crate::{Kind, clamp_tip, describe, lowest_of, tray_keys};
+use crate::{Kind, clamp_tip, describe, keep_known, lowest_of, tray_keys};
 
 const M: &str = "Mouse";
 
@@ -255,4 +255,48 @@ fn forged_window_messages_carry_nothing() {
     assert_eq!(m.take().as_deref(), Some("G305"));
     assert_eq!(m.take().as_deref(), Some("Xbox"));
     assert_eq!(m.take(), None);
+}
+
+#[test]
+fn devices_never_seen_on_this_pc_are_not_listed() {
+    let mut seen = vec!["Logitech G305".to_string()];
+    let mut r = vec![
+        offline(Kind::Mouse, "Logitech G305"),                    // seen before, now off: listed
+        offline(Kind::Headset, "Logitech PRO X 2 LIGHTSPEED"),    // never reported: not listed
+        dev(Kind::Headset, "Arctis Nova 7X Gen 2", 80, false),    // reporting now: listed, remembered
+    ];
+    assert!(keep_known(&mut r, &mut seen), "a newly seen device is saved");
+    let names: Vec<_> = r.iter().map(|r| r.name.as_str()).collect();
+    assert_eq!(names, ["Logitech G305", "Arctis Nova 7X Gen 2"]);
+    // The headset, switched off later, stays listed as not connected.
+    let mut r = vec![offline(Kind::Headset, "Arctis Nova 7X Gen 2"), offline(Kind::Headset, "Logitech PRO X 2 LIGHTSPEED")];
+    assert!(!keep_known(&mut r, &mut seen), "nothing new to save");
+    assert_eq!(r.len(), 1);
+    assert_eq!(r[0].name, "Arctis Nova 7X Gen 2");
+}
+
+#[test]
+fn removed_devices_come_back_only_when_they_report_again() {
+    let mut seen = vec!["Xbox Wireless Controller".to_string()];
+    // Removed (forgotten): no longer in `seen`, so not listed while it is off...
+    seen.retain(|n| n != "Xbox Wireless Controller");
+    let mut r = vec![offline(Kind::Gamepad, "Xbox Wireless Controller")];
+    keep_known(&mut r, &mut seen);
+    assert!(r.is_empty());
+    // ...and listed again, remembered, as soon as it reports a level.
+    let mut r = vec![dev(Kind::Gamepad, "Xbox Wireless Controller", 70, false)];
+    assert!(keep_known(&mut r, &mut seen));
+    assert_eq!(r.len(), 1);
+}
+
+#[test]
+fn removing_a_device_forgets_its_alert_state() {
+    let mut a = Alerts::default();
+    let t = Instant::now();
+    step(&mut a, 15, false, t); // low-battery alert fired
+    a.snooze(M, t);
+    a.forget(M);
+    assert!(a.alerted.is_empty() && a.remind.is_empty() && a.full_done.is_empty() && a.was_charging.is_empty());
+    // Back with the same low level: it alerts again, as a new device would.
+    assert_eq!(step(&mut a, 15, false, t).fire.len(), 1);
 }

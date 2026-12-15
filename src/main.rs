@@ -147,6 +147,9 @@ struct App {
     /// Per-device choice of keeping the pinned tray icon while disconnected
     /// ("OfflineIcons"); devices not in it follow `keeps_offline_icon`'s default.
     offline_icons: Vec<(String, bool)>,
+    /// Devices that have reported a battery level on this PC ("SeenDevices"); others are
+    /// not listed (see `keep_known`).
+    seen: Vec<String>,
     /// Device whose notification options are open in Settings.
     expanded: Option<usize>,
     theme: SysTheme,
@@ -313,6 +316,56 @@ fn load_alert_levels() -> Vec<(String, u8)> {
 
 fn alert_level(a: &App, name: &str) -> u8 {
     a.alert_levels.iter().find(|(n, _)| n == name).map_or(DEFAULT_ALERT, |&(_, l)| l)
+}
+
+/// Forgets a device: its settings, alert state and history, and that it was seen. It is
+/// listed again (with default settings) once it reports a battery level.
+fn forget_device(a: &mut App, name: &str) {
+    for list in [&mut a.pinned, &mut a.hidden, &mut a.full_alerts, &mut a.seen] {
+        list.retain(|n| n != name);
+    }
+    a.alert_levels.retain(|(n, _)| n != name);
+    a.offline_icons.retain(|(n, _)| n != name);
+    a.readings.retain(|r| r.name != name);
+    a.alerts.forget(name);
+    a.history.forget(name);
+}
+
+/// Asks (a one-item menu over the button) before removing `readings[i]`.
+fn confirm_remove(hwnd: HWND, i: usize) {
+    let Some((name, rect, dark, theme, keyboard)) = with_app(|a| {
+        let name = a.readings.get(i)?.name.clone();
+        let rect = a.targets.iter().find(|t| t.action == ui::Action::Remove(i))?.rect;
+        let (dark, t) = flyout_theme(&a.theme);
+        Some((name, rect, dark, t, a.focus_visible))
+    })
+    .flatten() else {
+        return;
+    };
+    let mut p = POINT { x: rect[0] as i32, y: rect[1] as i32 };
+    unsafe { ClientToScreen(hwnd, &mut p) };
+    let button = RECT { left: p.x, top: p.y, right: p.x + rect[2] as i32, bottom: p.y + rect[3] as i32 };
+    let items = vec![menu::Item::new(1, i18n::tr().remove_confirm, Some('\u{E74D}'))];
+    let cmd = menu::show(hwnd, menu::Place::Over(button), items, None, dark, theme, keyboard);
+    unsafe { InvalidateRect(hwnd, null_mut(), 0) };
+    if cmd != 1 {
+        return;
+    }
+    toast::remove(&name);
+    with_app(|a| {
+        forget_device(a, &name);
+        for (list, value) in [(&a.pinned, "Pinned"), (&a.hidden, "Hidden"), (&a.full_alerts, "FullAlerts"), (&a.seen, "SeenDevices")] {
+            save_list(value, list);
+        }
+        let levels: Vec<String> = a.alert_levels.iter().map(|(n, l)| format!("{n}\t{l}")).collect();
+        save_list("AlertLevels", &levels);
+        let icons: Vec<String> = a.offline_icons.iter().map(|(n, k)| format!("{n}\t{}", u8::from(*k))).collect();
+        save_list("OfflineIcons", &icons);
+        a.expanded = None;
+        a.focus = None;
+        update_tray(a);
+    });
+    relayout_flyout(hwnd);
 }
 
 /// Opens the alert-level menu under the device's alert button and stores the choice.
@@ -552,6 +605,33 @@ fn load_offline_icons() -> Vec<(String, bool)> {
         .filter_map(|l| l.split_once('\t'))
         .map(|(n, v)| (n.to_string(), v == "1"))
         .collect()
+}
+
+/// Leaves out devices that have never reported a battery level on this PC (built-in
+/// devices the user doesn't own, a receiver whose device was never switched on), and
+/// remembers the ones reporting now, so they stay listed ("Not connected") when they
+/// are off. Returns whether `seen` changed.
+fn keep_known(readings: &mut Vec<Reading>, seen: &mut Vec<String>) -> bool {
+    let before = seen.len();
+    for r in readings.iter().filter(|r| r.state.is_some()) {
+        if !seen.contains(&r.name) {
+            seen.push(r.name.clone());
+        }
+    }
+    readings.retain(|r| seen.contains(&r.name));
+    seen.len() != before
+}
+
+/// Devices known at start: the saved list, plus (for settings from before it existed)
+/// devices with battery history or pinned.
+fn load_seen(history: &history::History, pinned: &[String]) -> Vec<String> {
+    let mut seen = load_list("SeenDevices");
+    for n in history.names().chain(pinned) {
+        if !seen.contains(n) {
+            seen.push(n.clone());
+        }
+    }
+    seen
 }
 
 fn update_tray(app: &mut App) {
@@ -1018,6 +1098,7 @@ fn perform(hwnd: HWND, action: ui::Action) {
             relayout = true;
         }
         Alerts(i) => choose_alert_level(hwnd, i),
+        Remove(i) => confirm_remove(hwnd, i),
         TrayStyle => choose_tray_style(hwnd),
         Expand(i) => {
             with_app(|a| {
@@ -1238,6 +1319,11 @@ fn build_flyout_a11y_model(_hwnd: HWND) -> Option<a11y::Model> {
                         it.state |= STATE_HASPOPUP;
                         it.action = Some("Open");
                         it.value = Some(if level == 0 { tr.off.to_string() } else { format!("{level}%") });
+                    }
+                    Remove(i) => {
+                        it.name = format!("{}: {}", name_of(i), tr.remove_device);
+                        it.state |= STATE_HASPOPUP;
+                        it.description = Some(tr.remove_confirm.to_string());
                     }
                     TrayStyle => {
                         it.name = tr.tray_icon.to_string();
@@ -1663,6 +1749,9 @@ unsafe extern "system" fn app_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 dev::fake_low_battery(&mut readings);
                 let first = with_app(|a| !a.have_readings).unwrap_or(false);
                 let flyout = with_app(|a| {
+                    if keep_known(&mut readings, &mut a.seen) {
+                        save_list("SeenDevices", &a.seen);
+                    }
                     a.readings = readings;
                     a.have_readings = true;
                     a.refreshing = false;
@@ -1904,6 +1993,9 @@ fn main() {
         }
     });
 
+    let history = history::History::load();
+    let pinned = load_list("Pinned");
+    let seen = load_seen(&history, &pinned);
     APP.with(|a| {
         *a.borrow_mut() = Some(App {
             hwnd,
@@ -1914,7 +2006,7 @@ fn main() {
             updated: String::new(),
             refreshing: false,
             refresh_tx,
-            pinned: load_list("Pinned"),
+            pinned,
             hidden: load_list("Hidden"),
             alert_levels: load_alert_levels(),
             startup: startup_enabled(),
@@ -1924,11 +2016,12 @@ fn main() {
             alerts: Default::default(),
             full_alerts: load_list("FullAlerts"),
             offline_icons: load_offline_icons(),
+            seen,
             expanded: None,
             theme: read_theme(),
             flyout: null_mut(),
             acrylic: false,
-            history: history::History::load(),
+            history,
             update: updater::Status::Idle,
             view: ui::View::Main,
             targets: Vec::new(),

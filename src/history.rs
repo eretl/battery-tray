@@ -59,15 +59,28 @@ impl History {
                     h.devices.entry(name.to_string()).or_default().push(Sample { t, level, charging: ch == "1" });
                 }
             }
-            let mut out = String::new();
-            for (name, v) in &h.devices {
-                for s in v {
-                    out += &format!("{}\t{}\t{}\t{}\n", s.t, name, s.level, s.charging as u8);
-                }
-            }
-            let _ = std::fs::write(&file, out);
+            h.save();
         }
         h
+    }
+
+    /// Rewrites the file with the samples kept.
+    fn save(&self) {
+        let Some(file) = &self.file else { return };
+        let mut out = String::new();
+        for (name, v) in &self.devices {
+            for s in v {
+                out += &format!("{}\t{}\t{}\t{}\n", s.t, name, s.level, s.charging as u8);
+            }
+        }
+        let _ = std::fs::write(file, out);
+    }
+
+    /// Deletes a device's samples (Settings → Remove device).
+    pub fn forget(&mut self, name: &str) {
+        if self.devices.remove(name).is_some() {
+            self.save();
+        }
     }
 
     /// Records the connected devices' current state.
@@ -95,6 +108,11 @@ impl History {
                 let _ = f.write_all(lines.as_bytes());
             }
         }
+    }
+
+    /// Devices with samples in the kept period.
+    pub fn names(&self) -> impl Iterator<Item = &String> {
+        self.devices.keys()
     }
 
     pub fn samples(&self, name: &str) -> &[Sample] {
@@ -176,6 +194,17 @@ pub fn estimate_text(h: &History, name: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn forgetting_a_device_drops_only_its_samples() {
+        let mut h = History { devices: HashMap::new(), file: None };
+        h.devices.insert("A".into(), vec![Sample { t: 1, level: 50, charging: false }]);
+        h.devices.insert("B".into(), vec![Sample { t: 1, level: 60, charging: false }]);
+        h.forget("A");
+        assert!(h.samples("A").is_empty());
+        assert_eq!(h.samples("B").len(), 1);
+        h.forget("missing"); // nothing to do, no panic
+    }
 
     fn hist(samples: &[(u64, u8, bool)]) -> History {
         let base = now() - samples.last().unwrap().0;
