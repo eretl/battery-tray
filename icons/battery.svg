@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" data-glyph="E702">
+  <!-- Battery Tray device icon: other devices (Bluetooth), and the tray icon when nothing is connected. Format: see README.md in this folder. -->
+  <defs>
+    <mask id="outline">
+      <rect x="0" y="0" width="16" height="16" fill="white"/>
+      <rect class="inset" x="1" y="2.5" width="12.5" height="11" rx="1.5" fill="black"/>
+      <!-- Room for the charging badge. -->
+      <g class="charging"><rect class="outset" x="9" y="7" width="7" height="9" rx="1.5" fill="black"/></g>
+    </mask>
+    <rect id="number" x="1.5" y="3.5" width="11.5" height="9"/>
+    <rect id="number-charging" x="1.5" y="3.5" width="7.5" height="7"/>
+  </defs>
+  <!-- Battery body and terminal. -->
+  <g mask="url(#outline)">
+    <rect x="0" y="1.5" width="14.5" height="13" rx="2.5"/>
+    <rect x="14.5" y="5" width="1.5" height="6" rx="0.5"/>
+  </g>
+  <!-- Charging badge in the bottom-right corner. -->
+  <g class="charging"><polygon points="13.72,8 10.3,12.64 12.7,12.64 12.16,16 15.7,11.2 13.3,11.2"/></g>
+</svg>

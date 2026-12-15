@@ -443,14 +443,10 @@ pub fn level_color(t: &Theme, s: &State) -> Rgba {
 
 // ------------------------------------------------------------ tray icon ---
 
-pub fn kind_glyph(k: Kind) -> char {
-    match k {
-        Kind::Mouse => '\u{E962}',
-        Kind::Headset => '\u{E7F6}',
-        Kind::Gamepad => '\u{E7FC}',
-        Kind::Keyboard => '\u{E765}',
-        Kind::Bluetooth => '\u{E702}',
-    }
+/// The flyout's icon for a device: the `data-glyph` of its SVG icon (a Segoe Fluent
+/// Icons code point).
+pub fn device_glyph(r: &Reading) -> char {
+    crate::icons::get(Some(r.kind), Some(&r.name)).glyph.unwrap_or('\u{E702}')
 }
 
 impl Canvas {
@@ -497,14 +493,12 @@ impl Canvas {
     }
 }
 
-/// Tray icon in the Windows 11 style: a monochrome 1 px outline of the device in the
-/// taskbar's text colour, with the battery % inside in Segoe UI Variable.
-/// Low battery colours only the number (yellow ≤ 20 %, red ≤ 10 %); charging adds a
-/// ⚡ badge (in place of the mouse's scroll wheel). Shapes use a 16-unit grid.
-pub fn tray_icon(n: usize, kind: Option<Kind>, state: Option<State>, t: &Theme) -> Vec<u8> {
+/// Tray icon in the Windows 11 style: a monochrome outline of the device in the
+/// taskbar's text colour, with the battery % inside in Segoe UI Variable. The shapes come
+/// from the device's SVG icon (`icons.rs`); low battery colours only the number (yellow
+/// ≤ 20 %, red ≤ 10 %). `name`: the device, for a device-specific icon file.
+pub fn tray_icon(n: usize, kind: Option<Kind>, name: Option<&str>, state: Option<State>, t: &Theme) -> Vec<u8> {
     let mut c = Canvas::new(n, n);
-    let u = n as f32 / 16.0;
-    let sw = u.round().max(1.0) / u; // stroke: whole pixels, in grid units
     let ink = if state.is_some() { t.text } else { t.text2 };
     let num_col = match state {
         Some(s) if !s.charging && s.level <= 20 => level_color(t, &s),
@@ -513,87 +507,14 @@ pub fn tray_icon(n: usize, kind: Option<Kind>, state: Option<State>, t: &Theme) 
     let charging = state.is_some_and(|s| s.charging);
     let txt = state.map(|s| s.level.to_string()).unwrap_or_else(|| "–".into());
 
-    // Outline of the union of rounded rects: fill them all, then erase each inset by sw.
-    let outline = |c: &mut Canvas, shapes: &[(f32, f32, f32, f32, f32)]| {
-        for &(x, y, w, h, r) in shapes {
-            c.rect(x * u, y * u, w * u, h * u, r * u, ink);
+    let icon = crate::icons::get(kind, name);
+    for (i, cov) in icon.render(n, charging).into_iter().enumerate() {
+        if cov > 0.0 {
+            c.blend((i % n) as i32, (i / n) as i32, ink, cov);
         }
-        for &(x, y, w, h, r) in shapes {
-            let pts = rrect_pts((x + sw) * u, (y + sw) * u, (w - 2.0 * sw) * u, (h - 2.0 * sw) * u, (r - sw).max(0.0) * u);
-            c.poly(&pts, ink, true);
-        }
-    };
-    let number = |c: &mut Canvas, x: f32, y: f32, w: f32, h: f32| {
-        c.fit_text(&txt, x * u, y * u, w * u, h * u, Some(num_col));
-    };
-    // ⚡ badge in the bottom-right corner, with a cut-out ring (Windows badge style).
-    let badge = |c: &mut Canvas| {
-        let nf = n as f32;
-        let (bw, bh) = (6.0 * u, 8.0 * u);
-        let p = u.round().max(1.0);
-        let hole = rrect_pts(nf - bw - p, nf - bh - p, bw + p, bh + p, 1.5 * u);
-        c.poly(&hole, ink, true);
-        c.bolt(nf - bw, nf - bh, bw, bh, ink, 0.0);
-    };
-
-    match kind {
-        Some(Kind::Mouse) => {
-            outline(&mut c, &[(0.5, 0.0, 15.0, 16.0, 7.0)]);
-            if charging {
-                c.bolt(6.0 * u, 1.3 * u, 4.0 * u, 4.6 * u, ink, 0.0);
-            } else {
-                c.rect(7.5 * u, 2.0 * u, sw * u, 3.0 * u, 0.5 * u, ink); // scroll wheel
-            }
-            number(&mut c, 2.5, 6.3, 11.0, 7.4);
-        }
-        Some(Kind::Headset) => {
-            // Headband arc over slim ear cups; the number fills the space between them.
-            outline(&mut c, &[(0.0, 0.0, 16.0, 20.0, 8.0)]);
-            c.poly(&rect_pts(0.0, 9.5 * u, n as f32, 7.0 * u), ink, true);
-            c.rect(0.0, 9.0 * u, 2.4 * u, 7.0 * u, 1.0 * u, ink);
-            if charging {
-                // ⚡ replaces the right ear cup.
-                c.poly(&rect_pts(12.6 * u, 8.5 * u, 3.4 * u, 7.5 * u), ink, true);
-                c.bolt(12.4 * u, 8.8 * u, 3.6 * u, 7.2 * u, ink, 0.0);
-                number(&mut c, 2.6, 2.6, 10.2, 13.4);
-            } else {
-                c.rect(13.6 * u, 9.0 * u, 2.4 * u, 7.0 * u, 1.0 * u, ink);
-                number(&mut c, 2.6, 2.6, 10.8, 13.4);
-            }
-        }
-        Some(Kind::Gamepad) => {
-            // ⚡ replaces the right grip while charging.
-            let body = (0.0, 0.5, 16.0, 10.5, 5.0);
-            let left = (0.0, 4.0, 6.0, 12.0, 3.0);
-            let right = (10.0, 4.0, 6.0, 12.0, 3.0);
-            if charging {
-                outline(&mut c, &[body, left]);
-                c.poly(&rect_pts(10.0 * u, 9.0 * u, 6.0 * u, 7.0 * u), ink, true);
-                c.bolt(10.8 * u, 9.2 * u, 4.8 * u, 6.8 * u, ink, 0.0);
-            } else {
-                outline(&mut c, &[body, left, right]);
-            }
-            number(&mut c, 2.5, 2.2, 11.0, 6.6);
-        }
-        Some(Kind::Keyboard) => {
-            outline(&mut c, &[(0.0, 1.0, 16.0, 14.0, 2.5)]);
-            if charging {
-                badge(&mut c);
-                number(&mut c, 1.5, 3.0, 7.5, 7.0);
-            } else {
-                number(&mut c, 1.5, 3.0, 13.0, 10.0);
-            }
-        }
-        Some(Kind::Bluetooth) | None => {
-            outline(&mut c, &[(0.0, 1.5, 14.5, 13.0, 2.5)]);
-            c.rect(14.5 * u, 5.0 * u, 1.5 * u, 6.0 * u, 0.5 * u, ink);
-            if charging {
-                badge(&mut c);
-                number(&mut c, 1.5, 3.5, 7.5, 7.0);
-            } else {
-                number(&mut c, 1.5, 3.5, 11.5, 9.0);
-            }
-        }
+    }
+    if let Some([x, y, w, h]) = icon.number_box(n, charging) {
+        c.fit_text(&txt, x, y, w, h, Some(num_col));
     }
     c.to_rgba()
 }
@@ -615,26 +536,6 @@ pub fn app_icon(n: usize) -> Vec<u8> {
     c.bolt(9.0 * u, 8.5 * u, 11.0 * u, 15.0 * u, rgb(0xFFFFFF, 1.0), 0.0);
     c.to_rgba()
 }
-
-fn rect_pts(x: f32, y: f32, w: f32, h: f32) -> Vec<(f32, f32)> {
-    vec![(x, y), (x + w, y), (x + w, y + h), (x, y + h)]
-}
-
-/// Rounded rectangle as a polygon (8 segments per corner).
-fn rrect_pts(x: f32, y: f32, w: f32, h: f32, r: f32) -> Vec<(f32, f32)> {
-    let r = r.min(w / 2.0).min(h / 2.0);
-    let mut v = Vec::new();
-    let corners = [(x + w - r, y + r, -90.0f32), (x + w - r, y + h - r, 0.0), (x + r, y + h - r, 90.0), (x + r, y + r, 180.0)];
-    for (cx, cy, a0) in corners {
-        for i in 0..=8 {
-            let a = (a0 + 90.0 * i as f32 / 8.0).to_radians();
-            v.push((cx + r * a.cos(), cy + r * a.sin()));
-        }
-    }
-    v
-}
-
-
 
 // --------------------------------------------------------------- flyout ---
 
@@ -942,7 +843,7 @@ fn render_main(c: &mut Canvas, s: f32, t: &Theme, m: &FlyoutModel, tg: &mut Targ
             card(c, t, s, [x, y, cw, rh], hovered);
 
             let online = r.state.is_some();
-            c.glyph(kind_glyph(r.kind), 20.0 * s, x + 28.0 * s, y + 30.0 * s, if online { t.text } else { t.text3 });
+            c.glyph(device_glyph(r), 20.0 * s, x + 28.0 * s, y + 30.0 * s, if online { t.text } else { t.text3 });
 
             let tx = x + 56.0 * s;
             let right = x + cw - 52.0 * s;
@@ -1060,7 +961,7 @@ fn render_settings(c: &mut Canvas, s: f32, t: &Theme, m: &FlyoutModel, tg: &mut 
         let r = &m.readings[i];
         card(c, t, s, [x, y, cw, heights[i] * s], false);
         let online = r.state.is_some();
-        c.glyph(kind_glyph(r.kind), 16.0 * s, x + 26.0 * s, y + DEVICE_HEAD_H * s / 2.0, if online { t.text } else { t.text3 });
+        c.glyph(device_glyph(r), 16.0 * s, x + 26.0 * s, y + DEVICE_HEAD_H * s / 2.0, if online { t.text } else { t.text3 });
 
         let right = x + cw - 16.0 * s;
 
@@ -1304,7 +1205,7 @@ fn render_details(c: &mut Canvas, s: f32, t: &Theme, m: &FlyoutModel, i: usize, 
     let sh = SUMMARY_H * s;
     card(c, t, s, [x, y, cw, sh], false);
     let online = r.state.is_some();
-    c.glyph(kind_glyph(r.kind), 24.0 * s, x + 32.0 * s, y + sh / 2.0, if online { t.text } else { t.text3 });
+    c.glyph(device_glyph(r), 24.0 * s, x + 32.0 * s, y + sh / 2.0, if online { t.text } else { t.text3 });
     let tx = x + 64.0 * s;
     match r.state {
         Some(st) => {

@@ -50,6 +50,7 @@ Windows accent colour. The number turns yellow at 20% and red at 10%, and a ligh
 bolt means the device is charging. Windows puts new tray icons in the overflow menu (^).
 To keep one on the taskbar, turn it on under **Settings → Personalization → Taskbar →
 Other system tray icons**.
+You can draw your own device icons as SVG files; see [icons/README.md](icons/README.md).
 
 **Flyout.** Click the tray icon to see all your devices:
 

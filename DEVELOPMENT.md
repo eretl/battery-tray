@@ -29,7 +29,8 @@ iscc /DAppVersion=1.0.0 installer\BatteryTray.iss
 | Path | What it is |
 | --- | --- |
 | `src/main.rs` | Message loop, tray icons, flyout window, settings, alerts, polling thread. |
-| `src/ui.rs` | Software renderer (canvas, fonts, icons) and the flyout, settings, details and menu layouts. |
+| `src/ui.rs` | Software renderer (canvas, fonts, tray and app icons) and the flyout, settings, details and menu layouts. |
+| `src/icons.rs` | Loads and draws the device icons from SVG files. |
 | `src/menu.rs` | Windows 11 style popup menus (tray menu, alert-level drop-down). |
 | `src/tray.rs` | `Shell_NotifyIcon` wrapper. |
 | `src/toast.rs` | Windows notifications (toasts): app ID, Start menu shortcut for portable copies, buttons. |
@@ -38,6 +39,7 @@ iscc /DAppVersion=1.0.0 installer\BatteryTray.iss
 | `src/updater.rs` | Manual update check and install from GitHub releases. |
 | `src/i18n.rs` | Loads the language files. |
 | `src/devices/` | Battery reader add-ins (see below). |
+| `icons/` | Device icons as SVG files, built into the exe (format: `icons/README.md`). |
 | `lang/` | Translations. |
 | `installer/` | Inno Setup script. |
 | `assets/` | App icon and the script that builds it. |

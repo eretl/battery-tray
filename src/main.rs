@@ -20,6 +20,7 @@ mod a11y;
 mod dev;
 mod devices;
 mod history;
+mod icons;
 mod toast;
 mod updater;
 mod i18n;
@@ -394,7 +395,8 @@ struct TrayEntry {
     /// "" = automatic (lowest battery); otherwise the pinned device's name.
     key: String,
     icon: tray::NotifyIcon,
-    drawn: Option<(Option<Kind>, Option<State>, SysTheme, i32)>,
+    /// What the icon shows (kind, device, state, theme, size): redrawn only when it changes.
+    drawn: Option<(Option<Kind>, Option<String>, Option<State>, SysTheme, i32)>,
 }
 
 fn clamp_tip(mut tip: String) -> String {
@@ -436,8 +438,9 @@ fn update_tray(app: &mut App) {
     for e in &mut trays {
         let dev = if e.key.is_empty() { auto.clone() } else { app.readings.iter().find(|r| r.name == e.key).cloned() };
         let (kind, state) = (dev.as_ref().map(|r| r.kind), dev.as_ref().and_then(|r| r.state));
-        let key = (kind, state, app.theme, size);
-        let pixels = (e.drawn != Some(key)).then(|| ui::tray_icon(size as usize, kind, state, &t));
+        let name = dev.as_ref().map(|r| r.name.clone());
+        let key = (kind, name, state, app.theme, size);
+        let pixels = (e.drawn.as_ref() != Some(&key)).then(|| ui::tray_icon(size as usize, kind, key.1.as_deref(), state, &t));
         e.drawn = Some(key);
 
         let tip = if !app.have_readings {
@@ -1323,9 +1326,9 @@ fn check_alerts(a: &mut App) {
             Alert::Full => tr.alert_full,
         };
         let title = format!("{}: {}%", r.name, st.level);
-        let big = ui::tray_icon(64, Some(r.kind), Some(st), &toast_theme);
+        let big = ui::tray_icon(64, Some(r.kind), Some(&r.name), Some(st), &toast_theme);
         if !toast::show(a.hwnd, &r.name, &title, body, (&big, 64), kind != Alert::Full) {
-            let px = ui::tray_icon(size as usize, Some(r.kind), Some(st), &t);
+            let px = ui::tray_icon(size as usize, Some(r.kind), Some(&r.name), Some(st), &t);
             icon.icon.balloon(&title, body, Some((&px, size)));
         }
     }
