@@ -258,16 +258,28 @@ const SETTINGS_KEY: *const u16 = w!("Software\\BatteryTray");
 
 pub(crate) fn load_list(value: &str) -> Vec<String> {
     let value: Vec<u16> = value.encode_utf16().chain([0]).collect();
-    let mut buf = [0u16; 4096];
-    let mut size = (buf.len() * 2) as u32;
-    let r = unsafe {
-        RegGetValueW(HKEY_CURRENT_USER, SETTINGS_KEY, value.as_ptr(), RRF_RT_REG_SZ, null_mut(), buf.as_mut_ptr() as _, &mut size)
-    };
-    if r != 0 {
-        return Vec::new();
+    reg_string(SETTINGS_KEY, value.as_ptr()).map_or_else(Vec::new, |s| s.split('\n').filter(|s| !s.is_empty()).map(String::from).collect())
+}
+
+/// A REG_SZ value of any length under HKCU. The buffer is sized from the value itself: a
+/// fixed buffer would read a long list (many devices seen) as missing, and the next save
+/// would then overwrite it with only what is in memory.
+pub(crate) fn reg_string(key: *const u16, value: *const u16) -> Option<String> {
+    let mut buf: Vec<u16> = vec![0; 256];
+    // The value can grow between asking its size and reading it: ask again then.
+    for _ in 0..4 {
+        let mut size = (buf.len() * 2) as u32;
+        let r = unsafe { RegGetValueW(HKEY_CURRENT_USER, key, value, RRF_RT_REG_SZ, null_mut(), buf.as_mut_ptr() as _, &mut size) };
+        match r {
+            0 => {
+                let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+                return Some(String::from_utf16_lossy(&buf[..len]));
+            }
+            ERROR_MORE_DATA => buf = vec![0; (size as usize).div_ceil(2) + 1],
+            _ => return None,
+        }
     }
-    let len = buf.iter().position(|&c| c == 0).unwrap_or(0);
-    String::from_utf16_lossy(&buf[..len]).split('\n').filter(|s| !s.is_empty()).map(String::from).collect()
+    None
 }
 
 pub fn list_text(names: &[String]) -> String {

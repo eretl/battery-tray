@@ -3,7 +3,9 @@
 //! A sample is recorded when a device's level or charging state changes, and at least
 //! every 10 minutes while it is connected. Samples are appended to
 //! `%LOCALAPPDATA%\BatteryTray\history.tsv` (time, name, level, charging) and the last
-//! 7 days are kept.
+//! 7 days are kept: the file is rewritten without older samples at start and once a day
+//! while running. Rewrites go to a temporary file that then replaces the old one, so a
+//! crash or power cut mid-write can't lose the history.
 
 use crate::devices::clean_name;
 use std::collections::HashMap;
@@ -16,6 +18,8 @@ use crate::devices::Reading;
 
 const KEEP: u64 = 7 * 24 * 3600;
 const RESAMPLE: u64 = 600;
+/// How often the file is rewritten without old samples while the app runs.
+const COMPACT_EVERY: u64 = 24 * 3600;
 /// Samples further apart than this are not connected in the graph.
 pub const GAP: u64 = 30 * 60;
 
@@ -30,6 +34,8 @@ pub struct Sample {
 pub struct History {
     devices: HashMap<String, Vec<Sample>>,
     file: Option<PathBuf>,
+    /// When the file was last rewritten without old samples.
+    compacted: u64,
 }
 
 pub fn now() -> u64 {
@@ -46,7 +52,7 @@ impl History {
     /// Loads the saved history, dropping old samples (and rewriting the file compacted).
     pub fn load() -> Self {
         let file = path();
-        let mut h = History { devices: HashMap::new(), file: file.clone() };
+        let mut h = History { devices: HashMap::new(), file: file.clone(), compacted: now() };
         let Some(file) = file else { return h };
         let cutoff = now().saturating_sub(KEEP);
         if let Ok(text) = std::fs::read_to_string(&file) {
@@ -74,7 +80,19 @@ impl History {
                 out += &format!("{}\t{}\t{}\t{}\n", s.t, clean_name(name), s.level, s.charging as u8);
             }
         }
-        let _ = std::fs::write(file, out);
+        let _ = write_replacing(file, out.as_bytes());
+    }
+
+    /// Drops samples older than a week from every device, connected or not, and
+    /// rewrites the file with what is left.
+    fn compact(&mut self, t: u64) {
+        let cutoff = t.saturating_sub(KEEP);
+        self.devices.retain(|_, v| {
+            v.retain(|s| s.t >= cutoff);
+            !v.is_empty()
+        });
+        self.compacted = t;
+        self.save();
     }
 
     /// Deletes a device's samples (Settings → Remove device).
@@ -86,7 +104,10 @@ impl History {
 
     /// Records the connected devices' current state.
     pub fn record(&mut self, readings: &[Reading]) {
-        let t = now();
+        self.record_at(readings, now());
+    }
+
+    fn record_at(&mut self, readings: &[Reading], t: u64) {
         let mut lines = String::new();
         for r in readings {
             let Some(st) = r.state else { continue };
@@ -106,7 +127,9 @@ impl History {
                 v.retain(|s| s.t >= cutoff);
             }
         }
-        if let (false, Some(file)) = (lines.is_empty(), &self.file) {
+        if t >= self.compacted + COMPACT_EVERY {
+            self.compact(t); // writes the new samples too
+        } else if let (false, Some(file)) = (lines.is_empty(), &self.file) {
             if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(file) {
                 let _ = f.write_all(lines.as_bytes());
             }
@@ -170,6 +193,25 @@ impl History {
     }
 }
 
+/// Replaces `file` with `data` through a temporary file next to it, so the file is
+/// always either the old or the new content, never half written.
+pub(crate) fn write_replacing(file: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
+    let mut tmp = file.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
+    let written = std::fs::File::create(&tmp).and_then(|mut f| {
+        f.write_all(data)?;
+        f.sync_all()
+    });
+    match written.and_then(|()| std::fs::rename(&tmp, file)) {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            let _ = std::fs::remove_file(&tmp);
+            Err(e)
+        }
+    }
+}
+
 /// "3 d", "9 h", "2 h 15 min", "40 min".
 pub fn format_duration(secs: u64) -> String {
     let tr = crate::i18n::tr();
@@ -198,9 +240,60 @@ pub fn estimate_text(h: &History, name: &str) -> Option<String> {
 mod tests {
     use super::*;
 
+    fn scratch_dir(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("bt-history-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn rewrites_replace_the_file_whole() {
+        let d = scratch_dir("replace");
+        let f = d.join("history.tsv");
+        std::fs::write(&f, "old content that is longer than the new").unwrap();
+        write_replacing(&f, b"new").unwrap();
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "new");
+        assert!(!d.join("history.tsv.tmp").exists(), "no temporary file left behind");
+        // A file that can't be replaced (here: a folder in its place) leaves no temporary file.
+        let blocked = d.join("blocked");
+        std::fs::create_dir(&blocked).unwrap();
+        assert!(write_replacing(&blocked, b"x").is_err());
+        assert!(!d.join("blocked.tmp").exists());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// Running for weeks without a restart: the file is rewritten once a day without
+    /// samples older than a week, also those of devices no longer connected.
+    #[test]
+    fn the_file_is_compacted_daily_while_running() {
+        let d = scratch_dir("compact");
+        let f = d.join("history.tsv");
+        let t0 = 1_700_000_000;
+        let mut h = History { devices: HashMap::new(), file: Some(f.clone()), compacted: t0 };
+        h.record_at(&[crate::tests::dev(crate::Kind::Mouse, "Gone", 80, false)], t0);
+        let lines = |f: &PathBuf| std::fs::read_to_string(f).unwrap().lines().map(String::from).collect::<Vec<_>>();
+        // Four weeks of a connected mouse, a sample every 10 min.
+        let mut t = t0;
+        while t < t0 + 28 * 24 * 3600 {
+            t += RESAMPLE;
+            h.record_at(&[crate::tests::dev(crate::Kind::Mouse, "M", 50, false)], t);
+        }
+        let kept = lines(&f);
+        assert!(kept.iter().all(|l| l.split('\t').next().unwrap().parse::<u64>().unwrap() + KEEP + COMPACT_EVERY >= t), "only about a week is kept");
+        assert!(kept.len() <= ((KEEP + COMPACT_EVERY) / RESAMPLE + 1) as usize, "{} lines", kept.len());
+        assert!(!kept.iter().any(|l| l.contains("Gone")), "a device not seen for weeks is dropped");
+        assert!(h.samples("Gone").is_empty());
+        // Appending still works between compactions.
+        let before = lines(&f).len();
+        h.record_at(&[crate::tests::dev(crate::Kind::Mouse, "M", 49, false)], t + 1);
+        assert_eq!(lines(&f).len(), before + 1);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
     #[test]
     fn forgetting_a_device_drops_only_its_samples() {
-        let mut h = History { devices: HashMap::new(), file: None };
+        let mut h = History { devices: HashMap::new(), file: None, compacted: 0 };
         h.devices.insert("A".into(), vec![Sample { t: 1, level: 50, charging: false }]);
         h.devices.insert("B".into(), vec![Sample { t: 1, level: 60, charging: false }]);
         h.forget("A");
@@ -211,7 +304,7 @@ mod tests {
 
     #[test]
     fn unchanged_readings_do_not_grow_the_history() {
-        let mut h = History { devices: HashMap::new(), file: None };
+        let mut h = History { devices: HashMap::new(), file: None, compacted: 0 };
         let r = [crate::tests::dev(crate::Kind::Mouse, "M", 50, false)];
         for _ in 0..10_000 {
             h.record(&r);
@@ -221,7 +314,7 @@ mod tests {
 
     #[test]
     fn old_samples_are_dropped_as_new_ones_arrive() {
-        let mut h = History { devices: HashMap::new(), file: None };
+        let mut h = History { devices: HashMap::new(), file: None, compacted: 0 };
         let old = now() - KEEP - 3600;
         h.devices.insert("M".into(), (0..1000).map(|k| Sample { t: old - k, level: 90, charging: false }).collect());
         h.record(&[crate::tests::dev(crate::Kind::Mouse, "M", 50, false)]);
@@ -235,7 +328,7 @@ mod tests {
     fn estimate_over_a_full_week_is_fast() {
         let start = now() - KEEP + 60;
         let v: Vec<Sample> = (0..3000u64).map(|k| Sample { t: start + k * 200, level: (100 - (k % 100)) as u8, charging: false }).collect();
-        let h = History { devices: HashMap::from([("d".to_string(), v)]), file: None };
+        let h = History { devices: HashMap::from([("d".to_string(), v)]), file: None, compacted: 0 };
         let each = (0..20)
             .map(|_| {
                 let t = std::time::Instant::now();
@@ -251,7 +344,7 @@ mod tests {
     #[cfg(not(debug_assertions))]
     #[test]
     fn recording_twenty_devices_is_fast() {
-        let mut h = History { devices: HashMap::new(), file: None };
+        let mut h = History { devices: HashMap::new(), file: None, compacted: 0 };
         let r: Vec<_> = (0..20).map(|k| crate::tests::dev(crate::Kind::Mouse, &format!("D{k}"), 50, false)).collect();
         h.record(&r);
         let each = (0..200)
@@ -268,7 +361,7 @@ mod tests {
     fn hist(samples: &[(u64, u8, bool)]) -> History {
         let base = now() - samples.last().unwrap().0;
         let v = samples.iter().map(|&(t, level, charging)| Sample { t: base + t, level, charging }).collect();
-        History { devices: HashMap::from([("d".to_string(), v)]), file: None }
+        History { devices: HashMap::from([("d".to_string(), v)]), file: None, compacted: 0 }
     }
 
     #[test]

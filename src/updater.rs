@@ -268,11 +268,31 @@ fn old_path(exe: &Path) -> PathBuf {
     exe.with_extension("exe.old")
 }
 
-/// Removes the exe a portable update left behind.
+/// Removes what an update left behind: the old exe of a portable update, and the
+/// downloaded setups in the temp folder. A setup that is still running can't be
+/// deleted; it goes at the next start.
 pub fn cleanup() {
     if let Some(exe) = exe_path() {
         let _ = std::fs::remove_file(old_path(&exe));
     }
+    for setup in leftover_setups(&std::env::temp_dir()) {
+        let _ = std::fs::remove_file(setup);
+    }
+}
+
+/// Setups `install` downloaded into `dir`: "BatteryTray-<version>-setup-<pid>-<stamp>.exe".
+fn leftover_setups(dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
+    entries
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+                n.strip_prefix("BatteryTray-").and_then(|r| r.strip_suffix(".exe")).is_some_and(|r| r.contains("-setup-"))
+            })
+        })
+        .collect()
 }
 
 /// Downloads and starts the update (blocking). Ok(()) means the caller should quit now:
@@ -336,6 +356,24 @@ pub fn install(r: &Release) -> Result<(), ()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn leftover_setups_are_found_and_nothing_else() {
+        let d = std::env::temp_dir().join(format!("bt-setups-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("BatteryTray-1.0.0-setup-1-2.exe")).unwrap(); // a folder: kept
+        let ours = ["BatteryTray-1.1.4-setup-4242-1765800000000000000.exe", "BatteryTray-1.2.0-setup-7-8.exe"];
+        let others = ["BatteryTray.exe", "BatteryTray-1.1.4-setup-1-2.exe.txt", "Other-1.0-setup-1-2.exe", "BatteryTray-portable.exe", "setup.exe"];
+        for n in ours.iter().chain(&others) {
+            std::fs::write(d.join(n), b"x").unwrap();
+        }
+        let mut found: Vec<String> = leftover_setups(&d).iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect();
+        found.sort();
+        let mut expected: Vec<String> = ours.iter().map(|s| s.to_string()).collect();
+        expected.sort();
+        assert_eq!(found, expected);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
 
     #[test]
     fn versions() {

@@ -308,6 +308,25 @@ fn saved_lists_cannot_gain_lines_from_a_name() {
     assert_eq!(crate::list_text(&names).lines().count(), 2);
 }
 
+/// A list longer than any fixed buffer (here 20 000 characters, about 200 devices with
+/// long names) reads back whole, not as missing; else the next save would wipe it.
+#[test]
+fn long_saved_lists_read_back_whole() {
+    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, REG_SZ, RegDeleteTreeW, RegSetKeyValueW};
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    // A scratch key of its own, so the user's settings are never touched.
+    let key = wide(&format!("Software\\BatteryTrayTest-{}", std::process::id()));
+    let value = wide("Seen");
+    for len in [0usize, 255, 256, 257, 4095, 4096, 20_000] {
+        let text: String = (0..len).map(|i| if i % 100 == 99 { '\n' } else { 'é' }).collect();
+        let v = wide(&text);
+        unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), value.as_ptr(), REG_SZ, v.as_ptr() as _, (v.len() * 2) as u32) };
+        assert_eq!(crate::reg_string(key.as_ptr(), value.as_ptr()).as_deref(), Some(text.as_str()), "{len} characters");
+    }
+    unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, key.as_ptr()) };
+    assert_eq!(crate::reg_string(key.as_ptr(), value.as_ptr()), None, "a missing value is None");
+}
+
 #[test]
 fn tray_style_is_per_device_with_a_default() {
     use crate::ui::TrayStyle::{Number, Ring};
