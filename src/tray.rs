@@ -128,7 +128,9 @@ impl NotifyIcon {
             flags |= NIF_TIP | NIF_SHOWTIP;
         }
         if flags != 0 {
-            unsafe { Shell_NotifyIconW(NIM_MODIFY, &self.data(flags)) };
+            // With NOTIFYICON_VERSION_4 every NIM_MODIFY must repeat NIF_SHOWTIP, or the
+            // shell drops the standard tooltip (an icon-only update used to turn it off).
+            unsafe { Shell_NotifyIconW(NIM_MODIFY, &self.data(flags | NIF_TIP | NIF_SHOWTIP)) };
         }
         if flags & NIF_ICON != 0 && !old.is_null() {
             unsafe { DestroyIcon(old) };
@@ -139,7 +141,7 @@ impl NotifyIcon {
     /// `icon`: optional large image as straight-alpha RGBA.
     pub fn balloon(&self, title: &str, text: &str, icon: Option<(&[u8], i32)>) {
         unsafe {
-            let mut d = self.data(NIF_INFO);
+            let mut d = self.data(NIF_INFO | NIF_TIP | NIF_SHOWTIP); // keep the tooltip (see `set`)
             d.szInfoTitle = to_wide_buf::<64>(title);
             d.szInfo = to_wide_buf::<256>(text);
             let big = icon.map(|(px, n)| hicon_from_rgba(px, n)).filter(|h| !h.is_null());
