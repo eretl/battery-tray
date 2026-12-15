@@ -79,7 +79,7 @@ pub fn run_tool(args: &[String]) -> bool {
                 alert_levels: &alerts,
                 default_alert: DEFAULT_ALERT,
                 full_alerts: &full_alerts,
-                hide_offline: &[],
+                offline_icons: &[],
                 expanded,
                 startup: startup_enabled(),
                 tray_style: load_tray_style(),

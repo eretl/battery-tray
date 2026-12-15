@@ -171,16 +171,29 @@ fn tray_shows_pinned_devices_in_pin_order() {
 }
 
 #[test]
-fn disconnected_pinned_devices_keep_their_icon_unless_set_to_hide() {
-    let r = [dev(Kind::Mouse, "A", 50, false), offline(Kind::Gamepad, "C")];
+fn disconnected_pinned_devices_keep_their_icon_by_kind_or_choice() {
+    let r = [dev(Kind::Mouse, "A", 50, false), offline(Kind::Mouse, "M"), offline(Kind::Headset, "H"), offline(Kind::Keyboard, "K"), offline(Kind::Gamepad, "P"), offline(Kind::Bluetooth, "B")];
     let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
-    // Default: kept (drawn dimmed with a cross), also when the device isn't listed at all.
-    assert_eq!(tray_keys(&s(&["A", "C"]), &[], &[], &r), ["A", "C"]);
-    assert_eq!(tray_keys(&s(&["C", "Gone"]), &[], &[], &r), ["C", "Gone"]);
-    // "Keep tray icon when disconnected" off: removed while disconnected, back when connected.
-    assert_eq!(tray_keys(&s(&["A", "C"]), &[], &s(&["C"]), &r), ["A"]);
-    assert_eq!(tray_keys(&s(&["C"]), &[], &s(&["C"]), &r), [""], "only one, hidden: the automatic icon");
-    assert_eq!(tray_keys(&s(&["A"]), &[], &s(&["A"]), &r), ["A"], "connected: shown whatever the setting");
+    let all = s(&["A", "M", "H", "K", "P", "B", "Gone"]);
+    // Default: mice, headsets and keyboards keep theirs (dimmed with a cross); controllers,
+    // other Bluetooth devices and devices no longer listed don't.
+    assert_eq!(tray_keys(&all, &[], &[], &r), ["A", "M", "H", "K"]);
+    // The user's choice wins, both ways.
+    let choice = [("M".to_string(), false), ("P".to_string(), true)];
+    assert_eq!(tray_keys(&all, &[], &choice, &r), ["A", "H", "K", "P"]);
+    // Connected devices are shown whatever the choice; none left: the automatic icon.
+    assert_eq!(tray_keys(&s(&["A"]), &[], &[("A".to_string(), false)], &r), ["A"]);
+    assert_eq!(tray_keys(&s(&["P"]), &[], &[], &r), [""]);
+}
+
+#[test]
+fn offline_icon_defaults_by_kind() {
+    use crate::keeps_offline_icon as keep;
+    assert!(keep(Some(Kind::Mouse), "x", &[]) && keep(Some(Kind::Headset), "x", &[]) && keep(Some(Kind::Keyboard), "x", &[]));
+    assert!(!keep(Some(Kind::Gamepad), "x", &[]) && !keep(Some(Kind::Bluetooth), "x", &[]) && !keep(None, "x", &[]));
+    assert!(!keep(Some(Kind::Mouse), "x", &[("x".into(), false)]));
+    assert!(keep(Some(Kind::Gamepad), "x", &[("x".into(), true)]));
+    assert!(keep(Some(Kind::Mouse), "x", &[("other".into(), false)]), "choices are per device");
 }
 
 #[test]

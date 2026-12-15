@@ -144,9 +144,9 @@ struct App {
     alerts: alerts::Alerts,
     /// Devices with the fully-charged notification on ("FullAlerts").
     full_alerts: Vec<String>,
-    /// Devices whose pinned tray icon is removed while disconnected ("HideOffline");
-    /// the others keep it, dimmed with a ✕.
-    hide_offline: Vec<String>,
+    /// Per-device choice of keeping the pinned tray icon while disconnected
+    /// ("OfflineIcons"); devices not in it follow `keeps_offline_icon`'s default.
+    offline_icons: Vec<(String, bool)>,
     /// Device whose notification options are open in Settings.
     expanded: Option<usize>,
     theme: SysTheme,
@@ -516,12 +516,16 @@ fn clamp_tip(tip: String) -> String {
 
 /// Keys of the tray icons to show: each pinned device that is not hidden, in pin order,
 /// or `""` (one automatic icon) if there is none. A disconnected pinned device keeps its
-/// icon (drawn dimmed with a ✕) unless it is in `hide_offline`.
-fn tray_keys(pinned: &[String], hidden: &[String], hide_offline: &[String], readings: &[Reading]) -> Vec<String> {
-    let connected = |p: &String| readings.iter().any(|r| &r.name == p && r.state.is_some());
+/// icon (drawn dimmed with a ✕) if `keeps_offline_icon` says so.
+fn tray_keys(pinned: &[String], hidden: &[String], offline_icons: &[(String, bool)], readings: &[Reading]) -> Vec<String> {
+    let reading = |p: &String| readings.iter().find(|r| &r.name == p);
+    let keep = |p: &String| match reading(p) {
+        Some(r) => r.state.is_some() || keeps_offline_icon(Some(r.kind), p, offline_icons),
+        None => keeps_offline_icon(None, p, offline_icons),
+    };
     let mut wanted: Vec<String> = pinned
         .iter()
-        .filter(|p| !hidden.contains(p) && (connected(p) || !hide_offline.contains(p)))
+        .filter(|p| !hidden.contains(p) && keep(p))
         .cloned()
         .collect();
     if wanted.is_empty() {
@@ -530,8 +534,28 @@ fn tray_keys(pinned: &[String], hidden: &[String], hide_offline: &[String], read
     wanted
 }
 
+/// Whether a pinned device keeps its tray icon while disconnected: the user's choice
+/// (Settings → Keep tray icon when disconnected), else by kind: yes for mice, headsets and
+/// keyboards (used every day, worth seeing when off), no for the rest (controllers and
+/// other Bluetooth devices, often off for days). Unknown devices: no.
+pub fn keeps_offline_icon(kind: Option<Kind>, name: &str, overrides: &[(String, bool)]) -> bool {
+    overrides
+        .iter()
+        .find(|(n, _)| n == name)
+        .map_or(matches!(kind, Some(Kind::Mouse | Kind::Headset | Kind::Keyboard)), |&(_, keep)| keep)
+}
+
+/// "OfflineIcons": lines of "name<TAB>1" (keep) or "name<TAB>0" (remove).
+fn load_offline_icons() -> Vec<(String, bool)> {
+    load_list("OfflineIcons")
+        .iter()
+        .filter_map(|l| l.split_once('\t'))
+        .map(|(n, v)| (n.to_string(), v == "1"))
+        .collect()
+}
+
 fn update_tray(app: &mut App) {
-    let wanted = tray_keys(&app.pinned, &app.hidden, &app.hide_offline, &app.readings);
+    let wanted = tray_keys(&app.pinned, &app.hidden, &app.offline_icons, &app.readings);
 
     app.trays.retain(|t| wanted.contains(&t.key));
     for (i, key) in wanted.iter().enumerate() {
@@ -886,7 +910,7 @@ fn paint_flyout(hwnd: HWND) {
                 alert_levels: &a.alert_levels,
                 default_alert: DEFAULT_ALERT,
                 full_alerts: &a.full_alerts,
-                hide_offline: &a.hide_offline,
+                offline_icons: &a.offline_icons,
                 expanded: a.expanded,
                 startup: a.startup,
                 tray_style: a.tray_style,
@@ -1014,9 +1038,12 @@ fn perform(hwnd: HWND, action: ui::Action) {
         }
         KeepOffline(i) => {
             with_app(|a| {
-                let Some(name) = a.readings.get(i).map(|r| r.name.clone()) else { return };
-                toggle_name(&mut a.hide_offline, &name);
-                save_list("HideOffline", &a.hide_offline);
+                let Some(r) = a.readings.get(i) else { return };
+                let (name, keep) = (r.name.clone(), !keeps_offline_icon(Some(r.kind), &r.name, &a.offline_icons));
+                a.offline_icons.retain(|(n, _)| *n != name);
+                a.offline_icons.push((name, keep));
+                let lines: Vec<String> = a.offline_icons.iter().map(|(n, k)| format!("{n}\t{}", u8::from(*k))).collect();
+                save_list("OfflineIcons", &lines);
                 update_tray(a);
             });
         }
@@ -1137,6 +1164,7 @@ fn build_flyout_a11y_model(_hwnd: HWND) -> Option<a11y::Model> {
                 let rect = [t.rect[0] as i32, t.rect[1] as i32, t.rect[2] as i32, t.rect[3] as i32];
                 let reading = |i: usize| a.readings.get(i);
                 let name_of = |i: usize| reading(i).map_or(String::new(), |r| r.name.clone());
+                let kind_of = |i: usize| reading(i).map(|r| r.kind);
                 let mut it = Item { rect, state: STATE_FOCUSABLE, action: Some("Press"), role: ROLE_PUSHBUTTON, ..Default::default() };
                 match t.action {
                     Pin(i) => {
@@ -1184,14 +1212,14 @@ fn build_flyout_a11y_model(_hwnd: HWND) -> Option<a11y::Model> {
                         it.state |= if open { STATE_EXPANDED } else { STATE_COLLAPSED };
                         let low = if level == 0 { tr.off.to_string() } else { format!("{level}%") };
                         let full = if full { tr.on } else { tr.off };
-                        let keep = if a.hide_offline.contains(&name_of(i)) { tr.off } else { tr.on };
+                        let keep = if keeps_offline_icon(kind_of(i), &name_of(i), &a.offline_icons) { tr.on } else { tr.off };
                         it.description = Some(format!("{}: {low}. {}: {full}. {}: {keep}.", tr.low_battery, tr.when_full, tr.keep_offline));
                     }
                     KeepOffline(i) => {
                         it.name = format!("{}: {}", name_of(i), tr.keep_offline);
                         it.role = ROLE_CHECKBUTTON;
                         it.action = Some("Toggle");
-                        if !a.hide_offline.contains(&name_of(i)) {
+                        if keeps_offline_icon(kind_of(i), &name_of(i), &a.offline_icons) {
                             it.state |= STATE_CHECKED;
                         }
                     }
@@ -1895,7 +1923,7 @@ fn main() {
             pulsing: false,
             alerts: Default::default(),
             full_alerts: load_list("FullAlerts"),
-            hide_offline: load_list("HideOffline"),
+            offline_icons: load_offline_icons(),
             expanded: None,
             theme: read_theme(),
             flyout: null_mut(),

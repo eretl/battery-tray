@@ -56,8 +56,9 @@ You can draw your own device icons as SVG files; see [icons/README.md](icons/REA
 **Flyout.** Click the tray icon to see all your devices:
 
 - **Pin a device**: click it to give it its own tray icon. With nothing pinned, one icon
-  shows the device with the lowest battery. When a pinned device disconnects, its icon
-  stays, dimmed with a ✕ (or goes away, if you turn that off in Settings).
+  shows the device with the lowest battery. When a pinned mouse, headset or keyboard
+  disconnects, its icon stays, dimmed with a ✕; other devices' icons go away until they
+  are back. Settings can change this per device.
 - **Time left**: devices show an estimate such as "About 9 h left" or "Full in 40 min"
   once they've been in use for a while.
 - **Battery history**: the arrow (›) on a device opens a graph of its last 24 hours.
@@ -78,7 +79,8 @@ You can draw your own device icons as SVG files; see [icons/README.md](icons/REA
       charging, so you know when to unplug it. Off by default.
     - **Keep tray icon when disconnected**: a pinned device's tray icon stays, dimmed
       with a ✕, while the device is off or out of range. Turn it off to hide the icon
-      until the device is back. On by default.
+      until the device is back. On by default for mice, headsets and keyboards, off for
+      controllers and other devices.
 - **Tray icon**: **Number** writes the percentage inside the device outline; **Ring**
   draws the device inside a ring that fills up with the battery level (yellow and red
   when low). While a device charges, its ⚡ (or its ring) slowly pulses, unless

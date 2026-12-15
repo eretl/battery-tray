@@ -958,8 +958,8 @@ pub struct FlyoutModel<'a> {
     pub default_alert: u8,
     /// Devices with the fully-charged notification on.
     pub full_alerts: &'a [String],
-    /// Devices whose pinned tray icon is removed while they are disconnected.
-    pub hide_offline: &'a [String],
+    /// Per-device "Keep tray icon when disconnected" choices (see `keeps_offline_icon`).
+    pub offline_icons: &'a [(String, bool)],
     /// Device whose notification options are open (settings).
     pub expanded: Option<usize>,
     pub startup: bool,
@@ -1340,7 +1340,7 @@ fn render_settings(c: &mut Canvas, s: f32, t: &Theme, m: &FlyoutModel, tg: &mut 
         subtle(c, t, area, 4.0 * s, (hover, press));
         let label = ellipsize(&fo.regular, 14.0 * s, tr.keep_offline, right - 40.0 * s - 12.0 * s - x - 52.0 * s);
         c.text(&fo.regular, 14.0 * s, x + 52.0 * s, row_cy + 5.0 * s, &label, t.text);
-        toggle(c, t, s, right - 40.0 * s, row_cy, !m.hide_offline.contains(&r.name), hover);
+        toggle(c, t, s, right - 40.0 * s, row_cy, crate::keeps_offline_icon(Some(r.kind), &r.name, m.offline_icons), hover);
     });
 
     // Bottom: app settings in a footer band below a full-width divider, set apart from the

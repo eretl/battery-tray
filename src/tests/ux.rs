@@ -96,7 +96,7 @@ fn render(case: &Case) -> Rendered {
         alert_levels: &levels,
         default_alert: 20,
         full_alerts: &full,
-        hide_offline: &hidden,
+        offline_icons: &[],
         expanded: case.expanded,
         startup: true,
         tray_style: TrayStyle::Ring,

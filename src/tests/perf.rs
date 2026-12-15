@@ -90,7 +90,7 @@ fn flyout_frames() {
             alert_levels: &[],
             default_alert: 20,
             full_alerts: &none,
-            hide_offline: &none,
+            offline_icons: &[],
             expanded: Some(0),
             startup: false,
             tray_style: TrayStyle::Number,
