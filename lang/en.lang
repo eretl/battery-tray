@@ -17,11 +17,16 @@ quit = Quit
 settings = Settings
 start_with_windows = Start with Windows
 devices = Devices
-alerts = Alerts
+notifications = Notifications
+low_battery = Low battery
+when_full = When fully charged
 show = Show
 alert_low = Battery is low.
 alert_critical = Battery is almost empty. Charge it soon.
+remind_later = Remind me in 30 min
+alert_full = Fully charged. You can unplug it.
 off = Off
+on = On
 
 # Battery history ("{}" is a duration or a number of hours)
 history = Last 24 hours

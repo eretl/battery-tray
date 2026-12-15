@@ -17,11 +17,16 @@ quit = Salir
 settings = Configuración
 start_with_windows = Iniciar con Windows
 devices = Dispositivos
-alerts = Avisos
+notifications = Notificaciones
+low_battery = Batería baja
+when_full = Al cargarse por completo
 show = Mostrar
 alert_low = Batería baja.
 alert_critical = La batería está casi agotada. Cárgala pronto.
+remind_later = Recordar en 30 min
+alert_full = Carga completa. Ya puedes desconectarlo.
 off = Desactivado
+on = Activado
 
 # Battery history ("{}" is a duration or a number of hours)
 history = Últimas 24 horas

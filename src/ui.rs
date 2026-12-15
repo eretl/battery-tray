@@ -645,8 +645,11 @@ const ROW_GAP: f32 = 4.0;
 const FOOTER_H: f32 = 56.0;
 const STARTUP_H: f32 = 52.0;
 const SUBHEAD_H: f32 = 36.0;
-const DEVICE_H: f32 = 96.0;
 const DEVICE_HEAD_H: f32 = 52.0;
+/// Rows of a device card below its header (Notifications, and when expanded its two rows).
+const SUBROW_H: f32 = 48.0;
+const DEVICE_H: f32 = DEVICE_HEAD_H + SUBROW_H;
+const EXPAND_H: f32 = 2.0 * SUBROW_H;
 
 /// Devices shown before a list scrolls. `BATTERY_TRAY_MAX_ROWS` overrides it (testing).
 pub fn max_rows() -> usize {
@@ -676,8 +679,23 @@ const SUMMARY_H: f32 = 72.0;
 const CHART_H: f32 = 188.0;
 
 /// Logical height of the settings view listing `devices` devices.
-pub fn settings_height(devices: usize) -> f32 {
-    HEADER_H + SUBHEAD_H + list_h(devices.min(max_rows()), DEVICE_H) + 24.0 + STARTUP_H + ABOUT_H + 12.0
+/// `expanded`: a device's notification options are open.
+pub fn settings_height(devices: usize, expanded: bool) -> f32 {
+    HEADER_H + SUBHEAD_H + settings_list_view(devices, expanded) + 24.0 + STARTUP_H + ABOUT_H + 12.0
+}
+
+/// Visible height of the settings device list: up to max_rows cards, plus room for the
+/// one expanded card's options.
+fn settings_list_view(devices: usize, expanded: bool) -> f32 {
+    let full = list_h(devices, DEVICE_H) + if expanded { EXPAND_H } else { 0.0 };
+    (list_h(devices.min(max_rows()), DEVICE_H) + if expanded { EXPAND_H } else { 0.0 }).min(full)
+}
+
+/// Scroll offset that shows all of device `i`'s card once expanded, starting from `scroll`.
+pub fn settings_scroll_to(i: usize, devices: usize, scroll: f32) -> f32 {
+    let top = i as f32 * (DEVICE_H + ROW_GAP);
+    let bottom = top + DEVICE_H + EXPAND_H;
+    scroll.max(bottom - settings_list_view(devices, true)).min(top).max(0.0)
 }
 
 const ABOUT_H: f32 = 64.0;
@@ -701,6 +719,10 @@ pub enum Action {
     Startup,
     /// Choose the low-battery alert level for `readings[i]` (opens a menu).
     Alerts(usize),
+    /// Open or close the notification options of `readings[i]`.
+    Expand(usize),
+    /// Toggle the fully-charged notification of `readings[i]`.
+    FullCharge(usize),
     /// Toggle whether `readings[i]` is shown.
     Show(usize),
     /// Open the details view of `readings[i]`.
@@ -737,6 +759,10 @@ pub struct FlyoutModel<'a> {
     /// Alert level per device name (0 = off); devices not listed use the default.
     pub alert_levels: &'a [(String, u8)],
     pub default_alert: u8,
+    /// Devices with the fully-charged notification on.
+    pub full_alerts: &'a [String],
+    /// Device whose notification options are open (settings).
+    pub expanded: Option<usize>,
     pub startup: bool,
     /// Indices into the returned targets (from the previous paint).
     pub hover: Option<usize>,
@@ -794,13 +820,13 @@ fn scroll_list(
     t: &Theme,
     tg: &mut Targets,
     y0: f32,
-    n: usize,
-    item_h: f32,
+    heights: &[f32],
+    view: f32,
     scroll: f32,
     mut item: impl FnMut(usize, &mut Canvas, f32, &mut Targets),
 ) -> (f32, [f32; 2]) {
-    let full = list_h(n, item_h);
-    let view = list_h(n.min(max_rows()), item_h);
+    let n = heights.len();
+    let full = heights.iter().sum::<f32>() + (n as f32 - 1.0).max(0.0) * ROW_GAP;
     let max_scroll = (full - view).max(0.0);
     let off = (scroll.clamp(0.0, max_scroll) * s).round();
     let band = [y0, y0 + view * s];
@@ -809,7 +835,7 @@ fn scroll_list(
     let mut y = 0.0;
     for i in 0..n {
         item(i, &mut lc, y, tg);
-        y += (item_h + ROW_GAP) * s;
+        y += (heights[i] + ROW_GAP) * s;
     }
     tg.scrolled = None;
     c.composite(&lc, off as i32, y0 as i32, (band[1] - band[0]).ceil() as i32);
@@ -899,7 +925,9 @@ fn render_main(c: &mut Canvas, s: f32, t: &Theme, m: &FlyoutModel, tg: &mut Targ
         let msg = if m.readings.is_empty() { tr.reading } else { tr.no_devices };
         c.text(&fo.regular, 14.0 * s, x + 16.0 * s, y0 + 40.0 * s, msg, t.text2);
     } else {
-        scroll = scroll_list(c, s, t, tg, y0, visible.len(), ROW_H, m.scroll, |k, c, y, tg| {
+        let heights = vec![ROW_H; visible.len()];
+        let view = list_h(visible.len().min(max_rows()), ROW_H);
+        scroll = scroll_list(c, s, t, tg, y0, &heights, view, m.scroll, |k, c, y, tg| {
             let i = visible[k];
             let r = &m.readings[i];
             let rh = ROW_H * s;
@@ -1018,10 +1046,12 @@ fn render_settings(c: &mut Canvas, s: f32, t: &Theme, m: &FlyoutModel, tg: &mut 
     // Devices
     c.text(&fo.semibold, 14.0 * s, x + 4.0 * s, y + 24.0 * s, tr.devices, t.text);
     y += SUBHEAD_H * s;
-    let list = scroll_list(c, s, t, tg, y, m.readings.len(), DEVICE_H, m.scroll, |i, c, y, tg| {
+    let n = m.readings.len();
+    let heights: Vec<f32> = (0..n).map(|i| DEVICE_H + if m.expanded == Some(i) { EXPAND_H } else { 0.0 }).collect();
+    let view = settings_list_view(n, m.expanded.is_some_and(|e| e < n));
+    let list = scroll_list(c, s, t, tg, y, &heights, view, m.scroll, |i, c, y, tg| {
         let r = &m.readings[i];
-        let dh = DEVICE_H * s;
-        card(c, t, s, [x, y, cw, dh], false);
+        card(c, t, s, [x, y, cw, heights[i] * s], false);
         let online = r.state.is_some();
         c.glyph(kind_glyph(r.kind), 16.0 * s, x + 26.0 * s, y + DEVICE_HEAD_H * s / 2.0, if online { t.text } else { t.text3 });
 
@@ -1039,28 +1069,60 @@ fn render_settings(c: &mut Canvas, s: f32, t: &Theme, m: &FlyoutModel, tg: &mut 
         let name = ellipsize(&fo.regular, 14.0 * s, &r.name, show_area[0] - x - 52.0 * s - 8.0 * s);
         c.text(&fo.regular, 14.0 * s, x + 52.0 * s, head_cy + 5.0 * s, &name, if online { t.text } else { t.text2 });
 
-        // Divider between the rows, as in a Windows 11 Settings expander.
+        // Notifications: an expander row; open, it shows the low-battery level and the
+        // fully-charged switch as rows below it (Windows 11 Settings expander).
+        let level = m.alert_levels.iter().find(|(n, _)| *n == r.name).map_or(m.default_alert, |&(_, l)| l);
+        let full = m.full_alerts.contains(&r.name);
+        let open = m.expanded == Some(i);
         let dy = y + DEVICE_HEAD_H * s;
         c.rect(x + s, dy, cw - 2.0 * s, s.max(1.0), 0.0, t.divider);
+        let nrow = [x + s, dy + s, cw - 2.0 * s, SUBROW_H * s - 2.0 * s];
+        // Closed, the row is the card's bottom: its fill follows the rounded corners.
+        let radius = if open { 0.0 } else { 7.0 * s };
+        let (hover, press) = tg.push(nrow, radius, Action::Expand(i));
+        subtle(c, t, nrow, radius, (hover, press));
+        let row_cy = dy + SUBROW_H * s / 2.0;
+        let any = level > 0 || full;
+        c.glyph(if any { '\u{EA8F}' } else { '\u{E7ED}' }, 16.0 * s, x + 26.0 * s, row_cy, if any { t.text } else { t.text3 });
+        c.glyph(if open { '\u{E70E}' } else { '\u{E70D}' }, 12.0 * s, right - 6.0 * s, row_cy, t.text2);
+        let value = if level > 0 { format!("{level}%") } else { tr.off.to_string() };
+        let vw = measure(&fo.regular, 14.0 * s, &value);
+        if !open {
+            c.text(&fo.regular, 14.0 * s, right - 24.0 * s - vw, row_cy + 5.0 * s, &value, t.text2);
+        }
+        let label = ellipsize(&fo.regular, 14.0 * s, tr.notifications, right - 24.0 * s - vw - 12.0 * s - x - 52.0 * s);
+        c.text(&fo.regular, 14.0 * s, x + 52.0 * s, row_cy + 5.0 * s, &label, t.text);
+        if !open {
+            return;
+        }
 
-        // Alert row: bell + label, ComboBox with only the value on the right.
-        let level = m.alert_levels.iter().find(|(n, _)| *n == r.name).map_or(m.default_alert, |&(_, l)| l);
-        let on = level > 0;
-        let row_cy = dy + (DEVICE_H - DEVICE_HEAD_H) * s / 2.0;
-        let value = if on { format!("{level}%") } else { tr.off.to_string() };
+        // Low battery: ComboBox with only the value.
+        let dy = dy + SUBROW_H * s;
+        c.rect(x + s, dy, cw - 2.0 * s, s.max(1.0), 0.0, t.divider);
+        let row_cy = dy + SUBROW_H * s / 2.0;
         let widest = measure(&fo.regular, 14.0 * s, tr.off).max(measure(&fo.regular, 14.0 * s, "50%"));
         let combo_w = widest + 12.0 * s + 8.0 * s + 12.0 * s + 10.0 * s; // pad, gap, chevron, pad
         let combo = [right - combo_w, row_cy - 16.0 * s, combo_w, 32.0 * s];
-        c.glyph(if on { '\u{EA8F}' } else { '\u{E7ED}' }, 16.0 * s, x + 26.0 * s, row_cy, if on { t.text } else { t.text3 });
-        let label = ellipsize(&fo.regular, 14.0 * s, tr.alerts, combo[0] - x - 52.0 * s - 8.0 * s);
+        let label = ellipsize(&fo.regular, 14.0 * s, tr.low_battery, combo[0] - x - 52.0 * s - 8.0 * s);
         c.text(&fo.regular, 14.0 * s, x + 52.0 * s, row_cy + 5.0 * s, &label, t.text);
         let (hover, press) = tg.push(combo, 4.0 * s, Action::Alerts(i));
         c.rect(combo[0], combo[1], combo[2], combo[3], 4.0 * s, t.card_stroke);
         let inner = [combo[0] + s, combo[1] + s, combo[2] - 2.0 * s, combo[3] - 2.0 * s];
         c.rect(inner[0], inner[1], inner[2], inner[3], 3.0 * s, t.card);
         subtle(c, t, inner, 3.0 * s, (hover, press));
-        c.text(&fo.regular, 14.0 * s, combo[0] + 12.0 * s, row_cy + 5.0 * s, &value, if on { t.text } else { t.text2 });
+        c.text(&fo.regular, 14.0 * s, combo[0] + 12.0 * s, row_cy + 5.0 * s, &value, if level > 0 { t.text } else { t.text2 });
         c.glyph('\u{E70D}', 12.0 * s, combo[0] + combo[2] - 16.0 * s, row_cy, t.text2);
+
+        // When fully charged: switch (label and switch are one target, like "Show").
+        let dy = dy + SUBROW_H * s;
+        c.rect(x + s, dy, cw - 2.0 * s, s.max(1.0), 0.0, t.divider);
+        let row_cy = dy + SUBROW_H * s / 2.0;
+        let area = [x + 44.0 * s, dy + 8.0 * s, right + 8.0 * s - x - 44.0 * s, SUBROW_H * s - 16.0 * s];
+        let (hover, press) = tg.push(area, 4.0 * s, Action::FullCharge(i));
+        subtle(c, t, area, 4.0 * s, (hover, press));
+        let label = ellipsize(&fo.regular, 14.0 * s, tr.when_full, right - 40.0 * s - 12.0 * s - x - 52.0 * s);
+        c.text(&fo.regular, 14.0 * s, x + 52.0 * s, row_cy + 5.0 * s, &label, t.text);
+        toggle(c, t, s, right - 40.0 * s, row_cy, full, hover);
     });
 
     // Bottom: app settings in a footer band below a full-width divider, set apart from the

@@ -17,11 +17,16 @@ quit = Ukončit
 settings = Nastavení
 start_with_windows = Spouštět se systémem Windows
 devices = Zařízení
-alerts = Upozornění
+notifications = Oznámení
+low_battery = Nízký stav baterie
+when_full = Po úplném nabití
 show = Zobrazit
 alert_low = Baterie je slabá.
 alert_critical = Baterie je téměř vybitá. Brzy ji nabijte.
+remind_later = Připomenout za 30 min
+alert_full = Plně nabito. Můžete ho odpojit.
 off = Vypnuto
+on = Zapnuto
 
 # Battery history ("{}" is a duration or a number of hours)
 history = Posledních 24 hodin

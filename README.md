@@ -6,7 +6,7 @@ Windows 11 taskbar, in the same style as Windows' own icons.
 <p>
   <img src="docs/flyout.png" alt="Battery flyout listing a mouse, a headset and a game controller with their levels" width="270">
   <img src="docs/details.png" alt="Device details with the battery level, time left and a 24-hour battery graph" width="270">
-  <img src="docs/settings.png" alt="Settings page with per-device alerts and visibility, Start with Windows and updates" width="270">
+  <img src="docs/settings.png" alt="Settings page with per-device visibility and notifications, Start with Windows and updates" width="270">
 </p>
 
 ## Download
@@ -63,11 +63,15 @@ Other system tray icons**.
 
 **Settings** (the gear button):
 
-- **Start with Windows.**
 - **Per device**:
-  - **Alerts**: the battery level that triggers a notification (off, or 10–50%;
-    default 20%). A second notification comes at half that level.
   - **Show**: turn off to hide a device you don't care about.
+  - **Notifications** (click to open):
+    - **Low battery**: the level that triggers a notification (off, or 10–50%; default
+      20%). A second one comes at half that level. **Remind me in 30 min** on the
+      notification snoozes it; it goes away by itself once the device is charging.
+    - **When fully charged**: a notification when the device reaches 100% while
+      charging, so you know when to unplug it. Off by default.
+- **Start with Windows.**
 - **Updates**: shows your version. **Check for updates** looks for a newer release on
   GitHub, and **Update** installs it and restarts Battery Tray. It only checks when you
   press the button.

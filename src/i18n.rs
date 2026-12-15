@@ -42,11 +42,11 @@ macro_rules! strings {
 
 strings! {
     battery, reading, charging, low, on_battery, not_connected, refreshing, updated, pin_hint,
-    tip_reading, no_devices, refresh, quit, settings, start_with_windows, devices, alerts, show,
-    alert_low, alert_critical, off, history, no_history, time_left, time_full, unit_d, unit_h,
+    tip_reading, no_devices, refresh, quit, settings, start_with_windows, devices, notifications, low_battery, when_full, show,
+    alert_low, alert_critical, off, on, history, no_history, time_left, time_full, unit_d, unit_h,
     unit_min, hours_ago, now, details, back, pinned,
     version, check_updates, checking, up_to_date, update_available, update, downloading,
-    check_failed, update_failed,
+    check_failed, update_failed, remind_later, alert_full,
 }
 
 fn parse(text: &'static str) -> HashMap<String, &'static str> {

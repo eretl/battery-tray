@@ -32,6 +32,7 @@ iscc /DAppVersion=1.0.0 installer\BatteryTray.iss
 | `src/ui.rs` | Software renderer (canvas, fonts, icons) and the flyout, settings, details and menu layouts. |
 | `src/menu.rs` | Windows 11 style popup menus (tray menu, alert-level drop-down). |
 | `src/tray.rs` | `Shell_NotifyIcon` wrapper. |
+| `src/toast.rs` | Windows notifications (toasts): app ID, Start menu shortcut for portable copies, buttons. |
 | `src/a11y.rs` | Hand-written MSAA `IAccessible` for screen readers (bridged to UI Automation by Windows). |
 | `src/history.rs` | Battery history file and the time-left estimate. |
 | `src/updater.rs` | Manual update check and install from GitHub releases. |
@@ -127,6 +128,7 @@ The language follows the Windows display language: `pt-BR` is tried first as
 | `--flyout`, `--keyboard`, `--settings` | Open the flyout (with keyboard focus, or on the settings page) at startup. |
 | `--tray-menu` | Open the tray icon's right-click menu at startup. |
 | `--test-alert` | Pretend the first device is at 9% to show a low-battery notification. |
+| `--test-toast [keep]` | Show a sample notification and report whether Windows accepted it; removed again unless `keep`. |
 | `--render-test <dir>` | Write the tray icons as raw RGBA files to `<dir>`. |
 | `--render-flyout <dir> [scale]` | Draw the main, settings and details views with the current readings as raw BGRA files (`<view>_<w>x<h>.bgra`), without a window. The README screenshots are made this way. |
 | `--render-app-icon <dir>` | Write the app icon sizes used to build `assets/app.ico`. |
@@ -180,5 +182,7 @@ git push origin v1.1.0
 | --- | --- |
 | Pinned and hidden devices | `HKCU\Software\BatteryTray`, values `Pinned` and `Hidden` (names, one per line) |
 | Alert levels | `HKCU\Software\BatteryTray`, value `AlertLevels`: `name<TAB>level` lines, 0 = off; devices left out use 20% |
+| Fully-charged notification | `HKCU\Software\BatteryTray`, value `FullAlerts` (names, one per line) |
+| Notification identity | `HKCU\Software\Classes\AppUserModelId\BatteryTray` (name, icon `%LOCALAPPDATA%\BatteryTray\app.png`). Windows only shows notifications of an app ID that a Start menu shortcut carries: the installer's shortcut has it, a portable copy creates `Battery Tray.lnk` itself (or `Battery Tray (portable).lnk` next to an installed copy's), marked by a `.portable` file. |
 | Start with Windows | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, value `BatteryTray` |
 | Battery history | `%LOCALAPPDATA%\BatteryTray\history.tsv`: `time<TAB>device<TAB>level<TAB>charging`, 7 days |

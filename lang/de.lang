@@ -17,11 +17,16 @@ quit = Beenden
 settings = Einstellungen
 start_with_windows = Mit Windows starten
 devices = Geräte
-alerts = Warnungen
+notifications = Benachrichtigungen
+low_battery = Niedriger Akkustand
+when_full = Wenn voll geladen
 show = Anzeigen
 alert_low = Akku schwach.
 alert_critical = Der Akku ist fast leer. Bitte bald aufladen.
+remind_later = In 30 Min. erinnern
+alert_full = Voll geladen. Sie können es abstecken.
 off = Aus
+on = Ein
 
 # Battery history ("{}" is a duration or a number of hours)
 history = Letzte 24 Stunden

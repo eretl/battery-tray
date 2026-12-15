@@ -8,6 +8,7 @@
 mod a11y;
 mod devices;
 mod history;
+mod toast;
 mod updater;
 mod i18n;
 mod menu;
@@ -87,6 +88,15 @@ struct App {
     startup: bool,
     /// Lowest alert threshold already notified per device (reset when charging/recovered).
     alerted: std::collections::HashMap<String, u8>,
+    /// "Remind me later" from a notification: when to alert the device again.
+    remind: std::collections::HashMap<String, Instant>,
+    /// Devices with the fully-charged notification on ("FullAlerts").
+    full_alerts: Vec<String>,
+    /// Devices already notified as full for this charge, and devices seen charging.
+    full_done: std::collections::HashSet<String>,
+    was_charging: std::collections::HashSet<String>,
+    /// Device whose notification options are open in Settings.
+    expanded: Option<usize>,
     theme: SysTheme,
     // flyout
     flyout: HWND,
@@ -447,7 +457,7 @@ fn flyout_size(a: &App, dpi: u32) -> (i32, i32) {
     let s = dpi as f32 / 96.0;
     let h = match a.view {
         ui::View::Main => ui::main_height(a.readings.iter().filter(|r| !a.hidden.contains(&r.name)).count()),
-        ui::View::Settings => ui::settings_height(a.readings.len()),
+        ui::View::Settings => ui::settings_height(a.readings.len(), a.expanded.is_some_and(|e| e < a.readings.len())),
         ui::View::Details(_) => ui::details_height(),
     };
     ((ui::FLYOUT_W * s).round() as i32, (h * s).round() as i32)
@@ -625,6 +635,8 @@ fn paint_flyout(hwnd: HWND) {
                 hidden: &a.hidden,
                 alert_levels: &a.alert_levels,
                 default_alert: DEFAULT_ALERT,
+                full_alerts: &a.full_alerts,
+                expanded: a.expanded,
                 startup: a.startup,
                 hover: a.hover,
                 pressed: a.pressed,
@@ -730,6 +742,23 @@ fn perform(hwnd: HWND, action: ui::Action) {
             relayout = true;
         }
         Alerts(i) => choose_alert_level(hwnd, i),
+        Expand(i) => {
+            with_app(|a| {
+                a.expanded = if a.expanded == Some(i) { None } else { Some(i) };
+                if a.expanded.is_some() {
+                    a.scroll = ui::settings_scroll_to(i, a.readings.len(), a.scroll);
+                }
+            });
+            relayout = true;
+        }
+        FullCharge(i) => {
+            with_app(|a| {
+                let Some(name) = a.readings.get(i).map(|r| r.name.clone()) else { return };
+                toggle_name(&mut a.full_alerts, &name);
+                save_list("FullAlerts", &a.full_alerts);
+                a.full_done.remove(&name);
+            });
+        }
         Pin(i) | Show(i) => {
             with_app(|a| {
                 let Some(name) = a.readings.get(i).map(|r| r.name.clone()) else { return };
@@ -885,9 +914,28 @@ fn build_flyout_a11y_model(_hwnd: HWND) -> Option<a11y::Model> {
                             it.state |= STATE_CHECKED;
                         }
                     }
+                    Expand(i) => {
+                        let level = alert_level(a, &name_of(i));
+                        let full = a.full_alerts.contains(&name_of(i));
+                        it.name = format!("{}: {}", name_of(i), tr.notifications);
+                        let open = a.expanded == Some(i);
+                        it.action = Some(if open { "Collapse" } else { "Expand" });
+                        it.state |= if open { STATE_EXPANDED } else { STATE_COLLAPSED };
+                        let low = if level == 0 { tr.off.to_string() } else { format!("{level}%") };
+                        let full = if full { tr.on } else { tr.off };
+                        it.description = Some(format!("{}: {low}. {}: {full}.", tr.low_battery, tr.when_full));
+                    }
+                    FullCharge(i) => {
+                        it.name = format!("{}: {}", name_of(i), tr.when_full);
+                        it.role = ROLE_CHECKBUTTON;
+                        it.action = Some("Toggle");
+                        if a.full_alerts.contains(&name_of(i)) {
+                            it.state |= STATE_CHECKED;
+                        }
+                    }
                     Alerts(i) => {
                         let level = alert_level(a, &name_of(i));
-                        it.name = format!("{}: {}", name_of(i), tr.alerts);
+                        it.name = format!("{}: {}", name_of(i), tr.low_battery);
                         it.role = ROLE_COMBOBOX;
                         it.state |= STATE_HASPOPUP;
                         it.action = Some("Open");
@@ -1190,14 +1238,51 @@ unsafe extern "system" fn flyout_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
 
 /// Windows notification when a device drops to its alert level (20 % by default) and again
 /// at half that level, once each per discharge. Level 0 turns alerts off for a device.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Alert {
+    Low,
+    Critical,
+    Full,
+}
+
 fn check_alerts(a: &mut App) {
+    // Snoozed alerts that are due fire again (if the device is still low).
+    let now = Instant::now();
+    let due: Vec<String> = a.remind.iter().filter(|(_, t)| now >= **t).map(|(n, _)| n.clone()).collect();
+    for n in due {
+        a.remind.remove(&n);
+        a.alerted.remove(&n);
+    }
     let mut fire = Vec::new();
     for r in &a.readings {
         let Some(st) = r.state else { continue };
+        // Fully charged: once per charge, when a device seen charging reaches 100% (some
+        // report "charging" until unplugged, some stop charging at full).
+        if st.charging {
+            a.was_charging.insert(r.name.clone());
+        }
+        if st.level < 95 {
+            a.full_done.remove(&r.name);
+            if !st.charging {
+                a.was_charging.remove(&r.name);
+            }
+        }
+        if st.level >= 100
+            && a.was_charging.contains(&r.name)
+            && a.full_alerts.contains(&r.name)
+            && a.full_done.insert(r.name.clone())
+        {
+            fire.push((r.clone(), st, Alert::Full));
+        }
         let level = alert_level(a, &r.name);
         if st.charging || level == 0 || st.level > level + 5 {
-            a.alerted.remove(&r.name);
+            if a.alerted.remove(&r.name).is_some() || a.remind.remove(&r.name).is_some() {
+                toast::remove(&r.name); // charging (or alerts off): the alert is over
+            }
             continue;
+        }
+        if a.remind.contains_key(&r.name) {
+            continue; // snoozed
         }
         let critical = level / 2;
         let threshold = if st.level <= critical && critical >= 5 {
@@ -1210,17 +1295,27 @@ fn check_alerts(a: &mut App) {
         let done = a.alerted.get(&r.name).copied().unwrap_or(u8::MAX);
         if threshold < done {
             a.alerted.insert(r.name.clone(), threshold);
-            fire.push((r.clone(), st, threshold < level));
+            fire.push((r.clone(), st, if threshold < level { Alert::Critical } else { Alert::Low }));
         }
     }
     let Some(icon) = a.trays.first() else { return };
     let size = unsafe { GetSystemMetrics(SM_CXICON) }.max(32);
     let t = tray_theme(&a.theme);
-    for (r, st, critical) in fire {
+    // The toast's icon sits on the notification's own background (apps theme).
+    let toast_theme = tray_theme(&SysTheme { taskbar_dark: a.theme.apps_dark, taskbar_accent: false, ..a.theme });
+    for (r, st, kind) in fire {
         let tr = i18n::tr();
-        let body = if critical { tr.alert_critical } else { tr.alert_low };
-        let px = ui::tray_icon(size as usize, Some(r.kind), Some(st), &t);
-        icon.icon.balloon(&format!("{}: {}%", r.name, st.level), body, Some((&px, size)));
+        let body = match kind {
+            Alert::Low => tr.alert_low,
+            Alert::Critical => tr.alert_critical,
+            Alert::Full => tr.alert_full,
+        };
+        let title = format!("{}: {}%", r.name, st.level);
+        let big = ui::tray_icon(64, Some(r.kind), Some(st), &toast_theme);
+        if !toast::show(a.hwnd, &r.name, &title, body, (&big, 64), kind != Alert::Full) {
+            let px = ui::tray_icon(size as usize, Some(r.kind), Some(st), &t);
+            icon.icon.balloon(&title, body, Some((&px, size)));
+        }
     }
 }
 
@@ -1274,6 +1369,22 @@ unsafe extern "system" fn app_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             return 0;
         }
         match msg {
+            toast::WM_APP_TOAST => {
+                let name = *Box::from_raw(lparam as *mut String);
+                match wparam {
+                    toast::SNOOZE => {
+                        with_app(|a| a.remind.insert(name, Instant::now() + Duration::from_secs(30 * 60)));
+                    }
+                    _ => {
+                        let uid = with_app(|a| a.trays.first().map(|t| t.icon.uid)).flatten();
+                        if let Some(uid) = uid {
+                            SetForegroundWindow(hwnd); // allowed: the user just clicked our toast
+                            toggle_flyout(uid, false);
+                        }
+                    }
+                }
+                return 0;
+            }
             WM_APP_UPDATE => {
                 if lparam == 0 {
                     PostQuitMessage(0); // the setup or the new exe takes over
@@ -1429,6 +1540,7 @@ fn register_device_notifications(hwnd: HWND) {
 
 fn main() {
     a11y::init_thread();
+    toast::register();
     // Developer aid: dump tray icons as raw RGBA files into the given folder.
     let args: Vec<String> = std::env::args().collect();
     if let Some(i) = args.iter().position(|a| a == "--render-test") {
@@ -1469,14 +1581,16 @@ fn main() {
         let pinned = load_list("Pinned");
         let hidden = load_list("Hidden");
         let alerts = load_alert_levels();
+        let full_alerts = load_list("FullAlerts");
         let status = format!("{}\n{}", i18n::tr().updated.replace("{}", &now_hhmm()), i18n::tr().pin_hint);
         let visible = readings.iter().filter(|r| !hidden.contains(&r.name)).count();
         let views = [
-            ("main", ui::View::Main, ui::main_height(visible), updater::Status::Idle),
-            ("settings", ui::View::Settings, ui::settings_height(readings.len()), updater::Status::UpToDate),
-            ("details", ui::View::Details(0), ui::details_height(), updater::Status::Idle),
+            ("main", ui::View::Main, ui::main_height(visible), updater::Status::Idle, None),
+            ("settings", ui::View::Settings, ui::settings_height(readings.len(), false), updater::Status::UpToDate, None),
+            ("settings-open", ui::View::Settings, ui::settings_height(readings.len(), true), updater::Status::UpToDate, Some(0)),
+            ("details", ui::View::Details(0), ui::details_height(), updater::Status::Idle, None),
         ];
-        for (name, view, h, update) in views {
+        for (name, view, h, update, expanded) in views {
             let (w, h) = ((ui::FLYOUT_W * scale).round() as usize, (h * scale).round() as usize);
             let mut c = ui::Canvas::new(w, h);
             let samples = readings.first().map_or(&[][..], |r| hist.samples(&r.name));
@@ -1488,6 +1602,8 @@ fn main() {
                 hidden: &hidden,
                 alert_levels: &alerts,
                 default_alert: DEFAULT_ALERT,
+                full_alerts: &full_alerts,
+                expanded,
                 startup: startup_enabled(),
                 hover: None,
                 pressed: None,
@@ -1508,6 +1624,25 @@ fn main() {
         let dir = args.get(i + 1).cloned().unwrap_or_else(|| ".".into());
         for n in [16usize, 20, 24, 32, 40, 48, 64, 256] {
             let _ = std::fs::write(format!("{dir}/app_{n}.rgba"), ui::app_icon(n));
+        }
+        return;
+    }
+    if args.iter().any(|a| a == "--test-toast") {
+        // Developer aid: show a sample alert, report whether Windows took it, remove it
+        // again unless "keep" follows.
+        a11y::init_thread();
+        toast::register();
+        let px = ui::tray_icon(64, Some(Kind::Mouse), Some(State { level: 9, charging: false }), &tray_theme(&read_theme()));
+        let ok = toast::show(null_mut(), "Test device", "Test device: 9%", i18n::tr().alert_critical, (&px, 64), true);
+        std::thread::sleep(Duration::from_millis(1500));
+        println!("shown: {ok}, in notification centre: {:?}", toast::history_count());
+        if args.iter().any(|a| a == "keep") {
+            std::thread::sleep(Duration::from_secs(10));
+            println!("still in notification centre after 10 s: {:?}", toast::history_count());
+        } else {
+            toast::remove("Test device");
+            std::thread::sleep(Duration::from_millis(500));
+            println!("after remove: {:?}", toast::history_count());
         }
         return;
     }
@@ -1628,6 +1763,11 @@ fn main() {
             alert_levels: load_alert_levels(),
             startup: startup_enabled(),
             alerted: Default::default(),
+            remind: Default::default(),
+            full_alerts: load_list("FullAlerts"),
+            full_done: Default::default(),
+            was_charging: Default::default(),
+            expanded: None,
             theme: read_theme(),
             flyout: null_mut(),
             acrylic: false,

@@ -53,12 +53,14 @@ Source: "{#SourceExe}"; DestDir: "{app}"; DestName: "BatteryTray.exe"; Flags: ig
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{autoprograms}\Battery Tray"; Filename: "{app}\BatteryTray.exe"
+Name: "{autoprograms}\Battery Tray"; Filename: "{app}\BatteryTray.exe"; AppUserModelID: "BatteryTray"
 Name: "{autodesktop}\Battery Tray"; Filename: "{app}\BatteryTray.exe"; Tasks: desktopicon
 
 [Registry]
 ; Same value the app's own "Start with Windows" switch writes.
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "BatteryTray"; ValueData: """{app}\BatteryTray.exe"""; Tasks: startup
+; Notification identity the app registers at startup.
+Root: HKCU; Subkey: "Software\Classes\AppUserModelId\BatteryTray"; Flags: uninsdeletekey dontcreatekey
 
 [Run]
 Filename: "{app}\BatteryTray.exe"; Description: "{cm:LaunchProgram,Battery Tray}"; Flags: nowait postinstall skipifsilent

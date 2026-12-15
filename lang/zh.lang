@@ -17,11 +17,16 @@ quit = 退出
 settings = 设置
 start_with_windows = 开机时启动
 devices = 设备
-alerts = 低电量提醒
+notifications = 通知
+low_battery = 电量低
+when_full = 充满电时
 show = 显示
 alert_low = 电量低。
 alert_critical = 电量即将耗尽，请尽快充电。
+remind_later = 30 分钟后提醒
+alert_full = 已充满电，可以拔下充电器了。
 off = 关
+on = 开
 
 # Battery history ("{}" is a duration or a number of hours)
 history = 过去 24 小时
