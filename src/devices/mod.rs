@@ -77,13 +77,15 @@ pub fn providers() -> Vec<Box<dyn Provider>> {
     ]
 }
 
-/// Polls every add-in.
+/// Polls every add-in, all at once (each on its own thread), so a device that is slow to
+/// answer (an asleep mouse waits out its timeout) doesn't hold up the others. Readings
+/// keep the add-ins' order.
 pub fn poll_all(providers: &mut [Box<dyn Provider>], live: bool) -> Vec<Reading> {
-    providers
-        .iter_mut()
-        .flat_map(|p| p.poll(live))
-        .map(|r| Reading { name: clean_name(&r.name), ..r })
-        .collect()
+    let results: Vec<Vec<Reading>> = std::thread::scope(|s| {
+        let running: Vec<_> = providers.iter_mut().map(|p| s.spawn(move || p.poll(live))).collect();
+        running.into_iter().map(|h| h.join().unwrap_or_default()).collect()
+    });
+    results.into_iter().flatten().map(|r| Reading { name: clean_name(&r.name), ..r }).collect()
 }
 
 /// A device name safe to show and to store. Names come from the devices themselves (a

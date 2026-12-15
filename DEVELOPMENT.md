@@ -142,7 +142,7 @@ cargo build --release --features dev
 
 | Option | Effect |
 | --- | --- |
-| `--print` | Print the battery readings and exit. |
+| `--print` | Print the battery readings, with how long each add-in took, then the time of a whole poll; exit. |
 | `--check-update` | Check GitHub for a newer release, print the result and exit. |
 | `--flyout`, `--keyboard`, `--settings` | Open the flyout (with keyboard focus, or on the settings page) at startup. |
 | `--tray-menu` | Open the tray icon's right-click menu at startup. |

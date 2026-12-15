@@ -103,6 +103,11 @@ pub fn hidpp20_battery(dev: &HidDevice, index: u8) -> Option<State> {
     battery_1001(&h.call(f, 0, &[])?)
 }
 
+/// How long to wait for a HID++ reply. An awake device behind a LIGHTSPEED receiver
+/// answers within a few milliseconds; an asleep one never does, and this is what each
+/// poll pays for it.
+const HIDPP_WAIT: Duration = Duration::from_millis(500);
+
 /// One HID++ 2.0 device behind a receiver, talked to with long (0x11, 20-byte) reports.
 struct Hidpp<'a> {
     dev: &'a HidDevice,
@@ -111,16 +116,16 @@ struct Hidpp<'a> {
 
 impl Hidpp<'_> {
     /// Calls function `func` of the feature at `feat`; returns the reply (params from
-    /// byte 4), or None on an error reply or no reply within 1.5 s (device off).
+    /// byte 4), or None on an error reply or no reply within `HIDPP_WAIT` (asleep, off).
     fn call(&self, feat: u8, func: u8, params: &[u8]) -> Option<[u8; 20]> {
         let mut msg = [0u8; 20];
         msg[..4].copy_from_slice(&[0x11, self.index, feat, (func << 4) | 0x0A]);
         msg[4..4 + params.len()].copy_from_slice(params);
         self.dev.write(&msg).ok()?;
-        let end = Instant::now() + Duration::from_millis(1500);
+        let end = Instant::now() + HIDPP_WAIT;
         let mut buf = [0u8; 20];
-        while Instant::now() < end {
-            let n = self.dev.read_timeout(&mut buf, 300).ok()?;
+        while let Some(left) = end.checked_duration_since(Instant::now()).filter(|d| !d.is_zero()) {
+            let n = self.dev.read_timeout(&mut buf, left.as_millis().max(1) as i32).ok()?;
             if n >= 7 && buf[1] == self.index && (buf[2] == feat || buf[2] == 0xFF) && buf[3] & 0x0F == 0x0A {
                 return if buf[2] == 0xFF { None } else { Some(buf) };
             }

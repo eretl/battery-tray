@@ -129,9 +129,24 @@ pub fn run_tool(args: &[String]) -> bool {
         return true;
     }
     if args.iter().any(|a| a == "--print") {
-        for r in devices::poll_all(&mut devices::providers(), true) {
-            println!("{}", describe(&r));
+        // Each add-in on its own, timed (twice: the first poll also finds the devices),
+        // then a whole poll as the app does it.
+        let mut providers = devices::providers();
+        for round in 1..=2 {
+            println!("-- poll {round}");
+            for p in providers.iter_mut() {
+                let t = std::time::Instant::now();
+                let readings = p.poll(true);
+                println!("{:>6} ms  {} device(s)", t.elapsed().as_millis(), readings.len());
+                for r in &readings {
+                    println!("          {}", describe(&r));
+                }
+            }
         }
+        // The way the app polls: all add-ins at once.
+        let t = std::time::Instant::now();
+        let n = devices::poll_all(&mut providers, false).len();
+        println!("-- whole poll: {} ms, {n} device(s)", t.elapsed().as_millis());
         return true;
     }
     false

@@ -133,3 +133,28 @@ fn alert_check_scales() {
 }
 
 
+
+/// A device add-in that takes its time to answer (like an asleep mouse waiting out its timeout).
+struct Slow(Duration, &'static str);
+
+impl crate::devices::Provider for Slow {
+    fn poll(&mut self, _live: bool) -> Vec<crate::devices::Reading> {
+        std::thread::sleep(self.0);
+        vec![crate::devices::Reading { kind: Kind::Mouse, name: self.1.into(), state: None }]
+    }
+}
+
+#[test]
+fn slow_devices_dont_hold_up_the_others() {
+    let mut providers: Vec<Box<dyn crate::devices::Provider>> = vec![
+        Box::new(Slow(Duration::from_millis(400), "A")),
+        Box::new(Slow(Duration::from_millis(400), "B")),
+        Box::new(Slow(Duration::from_millis(400), "C")),
+    ];
+    let t = Instant::now();
+    let readings = crate::devices::poll_all(&mut providers, false);
+    // All at once: about 400 ms, not 1.2 s. Order kept.
+    within("poll_all with three 400 ms add-ins", t.elapsed(), Duration::from_millis(800));
+    let names: Vec<_> = readings.iter().map(|r| r.name.as_str()).collect();
+    assert_eq!(names, ["A", "B", "C"]);
+}
