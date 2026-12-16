@@ -139,6 +139,9 @@ fn list_all(api: &HidApi, out: &mut String) {
 }
 
 
+/// Reports read from one collection before moving on to the next.
+const READS_PER_ROUND: usize = 32;
+
 /// Records input reports from all `devs` for `secs` seconds: the first 6 of each kind
 /// (collection, report ID, third byte), with a count of the rest.
 fn record(devs: &[(usize, HidDevice)], secs: u64, out: &mut String) {
@@ -148,7 +151,10 @@ fn record(devs: &[(usize, HidDevice)], secs: u64, out: &mut String) {
     let mut buf = [0u8; 256];
     while Instant::now() < end {
         for (i, dev) in devs {
-            while let Ok(n) = dev.read_timeout(&mut buf, 5) {
+            // A controller reports all the time: a bounded number per round, so one
+            // collection can't keep the others (and the clock) from being checked.
+            for _ in 0..READS_PER_ROUND {
+                let Ok(n) = dev.read_timeout(&mut buf, 5) else { break };
                 if n == 0 {
                     break;
                 }

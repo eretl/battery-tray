@@ -34,7 +34,8 @@ Windows SmartScreen may warn you the first time, because the app isn't signed. C
 | SteelSeries Arctis Nova 7X Gen 2 | On its USB dongle; shows when it is charging |
 | SteelSeries Aerox 3 Wireless (also the FaZe Clan and CS2 Dragon Lore editions) | On its 2.4 GHz dongle or the USB cable, in steps of 5 %; shows when it is charging. **New**, not yet tested with a real mouse; Bluetooth mode shows through Windows if it reports a level |
 | Bluetooth devices that report their battery to Windows | Appear automatically, e.g. the Xbox Wireless Controller |
-| Valve Steam Controller | **Experimental**, not yet tested with a real controller |
+| Valve Steam Controller (2026) | On its Steam Controller Puck receiver or the USB cable; shows when it is charging. The level updates about once a minute |
+| Valve Steam Controller (original, 2015) | **Experimental**, not yet tested with a real controller |
 
 **My device isn't listed.** Many devices can be added. Open an
 [issue](../../issues) with the device's name. If you can, run `hid-probe.exe` (attached

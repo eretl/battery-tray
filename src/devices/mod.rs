@@ -79,7 +79,7 @@ pub fn providers() -> Vec<Box<dyn Provider>> {
     vec![
         Box::new(hid::Hid::new(HID_DEVICES)),
         Box::new(logitech::Lightspeed::new()),
-        Box::new(valve::Valve::default()), // experimental
+        Box::new(valve::Valve::default()),
         Box::new(bluetooth::Bluetooth::default()),
     ]
 }

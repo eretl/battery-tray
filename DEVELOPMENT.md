@@ -65,7 +65,7 @@ Battery readers are add-ins in [`src/devices/`](src/devices):
 | `logitech.rs` | Logitech HID++ 2.0 (`hidpp20_battery`: battery features 0x1000, 0x1004, 0x1001), the G305 entry and the `Lightspeed` add-in for other LIGHTSPEED receivers; the PRO X 2 LIGHTSPEED headset's vendor protocol. |
 | `steelseries.rs` | SteelSeries Arctis status report and the Arctis Nova 7X Gen 2 entry; Aerox 3 Wireless battery command (dongle, cable, editions). |
 | `bluetooth.rs` | All paired Bluetooth devices that report a battery level. |
-| `valve.rs` | Experimental: Valve controllers (VID 28DE), read from their status reports. |
+| `valve.rs` | Valve controllers (VID 28DE), read from the reports they send: the Steam Controller (2026) and its Puck; the original Steam Controller (experimental). |
 
 **A HID device** (most USB dongles) only needs a `HidSpec` and a read function. For
 example, a mouse with its own receiver (Logitech LIGHTSPEED receivers in `RECEIVERS`
@@ -112,10 +112,11 @@ page, usage), records their reports, and can send a command and show the answer.
 device that has no vendor-specific collection (usage page FF00 or above) usually can't
 report its battery. Logitech's basic C542 "Wireless Receiver" is an example.
 
-**Valve controllers.** `valve.rs` decodes the Steam Controller's status report as
-documented by the Linux `hid-steam` driver, but hasn't been tested with hardware. If a
-controller doesn't show up, run `hid-probe 28DE` with it on and move a stick during the
-recording.
+**Valve controllers.** `valve.rs` decodes the Steam Controller (2026)'s battery report
+(checked with a controller on its Puck, layout as in SDL's `SDL_hidapi_steam_triton.c`)
+and the original Steam Controller's status report as documented by the Linux
+`hid-steam` driver (not tested with hardware). If a controller doesn't show up, run
+`hid-probe 28DE` with it on and move a stick during the recording.
 
 Use `cargo run --release --features dev -- --print` to check the readings.
 
