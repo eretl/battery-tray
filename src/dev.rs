@@ -55,6 +55,7 @@ pub fn run_tool(args: &[String]) -> bool {
         keep_known(&mut readings, &mut load_seen(&hist, &load_list("Pinned")));
         let estimates: Vec<Option<String>> =
             readings.iter().map(|r| r.state.and_then(|_| history::estimate_text(&hist, &r.name))).collect();
+        let last_levels: Vec<Option<u8>> = readings.iter().map(|r| hist.last_level(&r.name)).collect();
         let (_, t) = flyout_theme(&read_theme());
         let pinned = load_list("Pinned");
         let hidden = load_list("Hidden");
@@ -98,6 +99,7 @@ pub fn run_tool(args: &[String]) -> bool {
                 pointer: None,
                 scroll: 0.0,
                 estimates: &estimates,
+                last_levels: &last_levels,
                 history: if matches!(view, ui::View::Details(_)) { samples } else { &[] },
                 span,
                 days: &days,
@@ -155,7 +157,7 @@ pub fn run_tool(args: &[String]) -> bool {
                 let readings = p.poll(true);
                 println!("{:>6} ms  {} device(s)", t.elapsed().as_millis(), readings.len());
                 for r in &readings {
-                    println!("          {}", describe(&r));
+                    println!("          {}", describe(r, None));
                 }
             }
         }

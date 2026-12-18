@@ -545,9 +545,13 @@ fn lowest_of<'a>(readings: &'a [Reading], hidden: &[String]) -> Option<&'a Readi
 
 // ------------------------------------------------------------ tray icon ---
 
-fn describe(r: &Reading) -> String {
+/// A device's state in words; `last`: its last recorded level, said when it is not connected.
+fn describe(r: &Reading, last: Option<u8>) -> String {
     match r.state {
-        None => format!("{}: {}", r.name, i18n::tr().not_connected.to_lowercase()),
+        None => match last {
+            Some(l) => format!("{}: {}, {l}%", r.name, i18n::tr().not_connected.to_lowercase()),
+            None => format!("{}: {}", r.name, i18n::tr().not_connected.to_lowercase()),
+        },
         Some(s) if s.charging => format!("{}: {}%, {}", r.name, s.level, i18n::tr().charging.to_lowercase()),
         Some(s) => format!("{}: {}%", r.name, s.level),
     }
@@ -750,16 +754,16 @@ fn update_tray(app: &mut App) {
         } else if e.key.is_empty() {
             // Shown device first, then the other connected ones.
             let first = dev.as_ref().map(|r| r.name.clone());
-            let mut lines: Vec<String> = dev.iter().map(describe).collect();
+            let mut lines: Vec<String> = dev.iter().map(|r| describe(r, app.history.last_level(&r.name))).collect();
             lines.extend(
                 app.readings
                     .iter()
                     .filter(|r| r.state.is_some() && !app.hidden.contains(&r.name) && Some(&r.name) != first.as_ref())
-                    .map(describe),
+                    .map(|r| describe(r, None)),
             );
             if lines.is_empty() { i18n::tr().no_devices.into() } else { lines.join("\n") }
         } else {
-            dev.as_ref().map(describe).unwrap_or_default()
+            dev.as_ref().map(|r| describe(r, app.history.last_level(&r.name))).unwrap_or_default()
         };
         e.icon.show(pulse as u32, size, draw, &clamp_tip(tip));
         e.drawn = Some(key);
@@ -898,7 +902,7 @@ fn animations_enabled() -> bool {
 /// Accessible name: Narrator reads the window title when the flyout opens.
 fn flyout_title(a: &App) -> Vec<u16> {
     let mut s = format!("{}. ", i18n::tr().battery);
-    s += &a.readings.iter().filter(|r| !a.hidden.contains(&r.name)).map(describe).collect::<Vec<_>>().join(". ");
+    s += &a.readings.iter().filter(|r| !a.hidden.contains(&r.name)).map(|r| describe(r, a.history.last_level(&r.name))).collect::<Vec<_>>().join(". ");
     s.encode_utf16().chain([0]).collect()
 }
 
@@ -1051,6 +1055,7 @@ fn paint_flyout(hwnd: HWND) {
             let mut c = ui::Canvas::new(w as usize, h as usize);
             let estimates: Vec<Option<String>> =
                 a.readings.iter().map(|r| r.state.and_then(|_| history::estimate_text(&a.history, &r.name))).collect();
+            let last_levels: Vec<Option<u8>> = a.readings.iter().map(|r| a.history.last_level(&r.name)).collect();
             let samples = match a.view {
                 ui::View::Details(i) => a.readings.get(i).map_or(&[][..], |r| a.history.samples(&r.name)),
                 _ => &[],
@@ -1077,6 +1082,7 @@ fn paint_flyout(hwnd: HWND) {
                 pointer: a.pointer,
                 scroll: a.scroll,
                 estimates: &estimates,
+                last_levels: &last_levels,
                 history: samples,
                 span: a.span,
                 days: &days,
@@ -1360,8 +1366,8 @@ fn build_flyout_a11y_model(_hwnd: HWND) -> Option<a11y::Model> {
         let tr = i18n::tr();
         let est = |r: &Reading| r.state.and_then(|_| history::estimate_text(&a.history, &r.name));
         let full = |r: &Reading| match est(r) {
-            Some(e) => format!("{}, {}", describe(r), e),
-            None => describe(r),
+            Some(e) => format!("{}, {}", describe(r, a.history.last_level(&r.name)), e),
+            None => describe(r, a.history.last_level(&r.name)),
         };
         let days = if matches!(a.view, ui::View::Details(_)) { calendar::week(history::now()) } else { Vec::new() };
         let day_name = |n: u8| days.get(n as usize).map_or(String::new(), |d| d.long.clone());

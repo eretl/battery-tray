@@ -62,6 +62,9 @@ struct Channel {
     state: Option<Option<State>>, // None = nothing heard yet; Some(None) = reported off
     /// Has sent something: a controller is there.
     alive: bool,
+    /// Was connected at the last live read: listen the full time before deciding it is
+    /// gone (a quiet slot alone isn't proof).
+    known: bool,
 }
 
 /// What a report says.
@@ -103,6 +106,21 @@ fn parse(buf: &[u8]) -> Report {
     }
 }
 
+/// What a channel shows after a live read (None: leave it out), from what it reported,
+/// whether it sent anything at all, and what it showed before.
+///
+/// A controller that sends input but no battery report in time keeps its previous value.
+/// A slot that sent nothing at all has no controller: it shows as disconnected if it had
+/// one before (the receiver sends "disconnected" only once, usually while nobody is
+/// listening), else it is an empty slot and left out.
+fn outcome(reported: Option<Option<State>>, alive: bool, before: Option<Option<State>>) -> Option<Option<State>> {
+    match reported {
+        Some(st) => Some(st),
+        None if alive => before,
+        None => before.map(|_| None),
+    }
+}
+
 /// The collections to listen on: vendor-defined ones, on a receiver only its controller
 /// slots (interfaces 2–5).
 fn wanted(d: &DeviceInfo) -> bool {
@@ -132,7 +150,7 @@ fn open_channels(api: &mut HidApi) -> Vec<Channel> {
         let base = base_name(info.product_id(), info.product_string());
         let same = out.iter().filter(|c| c.name == base || c.name.starts_with(&format!("{base} "))).count();
         let name = if same == 0 { base } else { format!("{base} {}", same + 1) };
-        out.push(Channel { name, dev, state: None, alive: false });
+        out.push(Channel { name, dev, state: None, alive: false, known: false });
     }
     out
 }
@@ -151,12 +169,16 @@ impl Provider for Valve {
             self.last.clear();
             return Vec::new();
         }
+        for c in &mut channels {
+            c.known = self.last.iter().any(|r| r.name == c.name && r.state.is_some());
+        }
         // Listen on all channels at once until each has reported, time runs out, or (an
-        // empty receiver slot) nothing came at all for a moment.
+        // empty receiver slot) nothing came at all for a moment. A controller that was
+        // connected gets the full time.
         let start = Instant::now();
         let end = start + LISTEN;
         let mut buf = [0u8; 65];
-        let waiting = |c: &Channel| c.state.is_none() && (c.alive || start.elapsed() < QUIET);
+        let waiting = |c: &Channel| c.state.is_none() && (c.alive || c.known || start.elapsed() < QUIET);
         while Instant::now() < end && channels.iter().any(waiting) {
             for c in channels.iter_mut().filter(|c| c.state.is_none()) {
                 // At most READS_PER_ROUND reports per channel per round, and never past
@@ -178,16 +200,12 @@ impl Provider for Valve {
                 }
             }
         }
-        // Channels that reported nothing keep their previous value; empty dongle slots
-        // (never reported anything) are left out.
         let previous = std::mem::take(&mut self.last);
         self.last = channels
             .into_iter()
             .filter_map(|c| {
-                let state = match c.state {
-                    Some(st) => st,
-                    None => previous.iter().find(|r| r.name == c.name)?.state,
-                };
+                let before = previous.iter().find(|r| r.name == c.name).map(|r| r.state);
+                let state = outcome(c.state, c.alive, before)?;
                 Some(Reading { kind: Kind::Gamepad, name: c.name, state })
             })
             .collect();
@@ -267,6 +285,18 @@ mod tests {
         assert_eq!(parse(&[0x79, 0x01]), Report::Battery(None), "disconnected");
         assert_eq!(parse(&[0x46, 0x01, 0]), Report::Battery(None), "disconnected");
         assert_eq!(parse(&[0x79, 0x02]), Report::Alive, "connected");
+    }
+
+    #[test]
+    fn a_disconnected_controller_shows_as_disconnected() {
+        let s = Some(State { level: 64, charging: false });
+        assert_eq!(outcome(Some(s), true, None), Some(s), "reported");
+        assert_eq!(outcome(Some(None), false, Some(s)), Some(None), "reported disconnected");
+        assert_eq!(outcome(None, true, Some(s)), Some(s), "input, no battery report yet: keep");
+        assert_eq!(outcome(None, true, None), None, "input, nothing known yet");
+        assert_eq!(outcome(None, false, Some(s)), Some(None), "silent slot, was connected: gone");
+        assert_eq!(outcome(None, false, Some(None)), Some(None), "stays disconnected");
+        assert_eq!(outcome(None, false, None), None, "empty slot");
     }
 
     #[test]

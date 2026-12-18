@@ -80,6 +80,8 @@ fn render(case: &Case) -> Rendered {
     let (_, theme) = flyout_theme(&sys_theme(case.dark, case.accent_taskbar, 0x0078D4));
     let n = case.readings.len();
     let estimates: Vec<Option<String>> = (0..n).map(|i| (i % 2 == 0).then(|| tr.time_left.replace("{}", "9 h"))).collect();
+    // Every device has a last level: disconnected ones show it.
+    let last_levels = vec![Some(42u8); n];
     let now = 1_800_000_000u64;
     // A week: discharging over 3 days, charging, gaps, and the last day with a charge.
     let mut history: Vec<Sample> =
@@ -118,6 +120,7 @@ fn render(case: &Case) -> Rendered {
         pointer: None,
         scroll: case.scroll,
         estimates: &estimates,
+        last_levels: &last_levels,
         history: &history,
         span: case.span,
         days: &days,
@@ -451,6 +454,17 @@ fn hovering_the_chart_shows_the_time_and_level() {
 }
 
 #[test]
+fn disconnected_devices_show_their_last_level() {
+    // Every device's last level is 42 % (see `render`).
+    let readings: &'static [Reading] = Box::leak(vec![offline(Kind::Gamepad, "Steam Controller")].into_boxed_slice());
+    for view in [View::Main, View::Details(0)] {
+        let texts: Vec<String> = render(&base("en", view, readings)).shown.runs.iter().map(|t| t.text.clone()).collect();
+        assert!(texts.iter().any(|t| t == "42%"), "{view:?}: last level shown: {texts:?}");
+        assert!(texts.iter().any(|t| t == i18n::tr().not_connected), "{view:?}: and that it is disconnected");
+    }
+}
+
+#[test]
 fn day_chart_shows_that_day_and_its_name() {
     let texts = |span| render(&Case { span, ..base("en", View::Details(0), devices(0)) }).shown.runs.iter().map(|t| t.text.clone()).collect::<Vec<_>>();
     let today = texts(ui::Span::Day(0));
@@ -492,6 +506,7 @@ fn no_days_means_an_empty_chart() {
         pointer: None,
         scroll: 0.0,
         estimates: &[],
+        last_levels: &[],
         history: &[],
         span: ui::Span::Day(3),
         days: &[],

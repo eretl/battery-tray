@@ -66,6 +66,7 @@ You can draw your own device icons as SVG files; see [icons/README.md](icons/REA
 - **Time left**: devices show an estimate such as "About 9 h left" or "Full in 40 min"
   once they've been in use for a while.
 - **Battery history**: clicking a device opens its battery view with a graph of today; ‹ › step through the past week day by day. Switch to **7 days** to see the whole week, and click a day to see it on its own. Point at the graph to see the time and battery level at that moment. Charging shows in green, and times when the device was disconnected are greyed out.
+- **Disconnected devices** stay listed as **Not connected**, with their last battery level greyed out.
 - **Refresh** (↻) reads all devices again. Battery Tray also updates by itself every 15
   seconds and as soon as a device connects or disconnects.
 

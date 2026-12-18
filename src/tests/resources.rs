@@ -47,6 +47,7 @@ fn flyout(view: View, readings: &[crate::Reading], expanded: Option<usize>) -> i
             pointer: None,
             scroll: 0.0,
             estimates: &estimates,
+            last_levels: &[],
             history: &[],
             span: ui::Span::Day(0),
             days: &[],

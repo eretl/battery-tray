@@ -1028,6 +1028,8 @@ pub struct FlyoutModel<'a> {
     pub scroll: f32,
     /// Time-left text per reading ("About 9 h left").
     pub estimates: &'a [Option<String>],
+    /// Last recorded level per reading: a disconnected device shows it, greyed.
+    pub last_levels: &'a [Option<u8>],
     /// History of the device in the details view.
     pub history: &'a [crate::history::Sample],
     /// What the history chart shows.
@@ -1236,9 +1238,11 @@ fn render_main(c: &mut Canvas, s: f32, t: &Theme, m: &FlyoutModel, tg: &mut Targ
             c.text(&fo.regular, 14.0 * s, tx, y + 27.0 * s, &name, if online { t.text } else { t.text2 });
 
             let pinned = m.pinned.iter().any(|p| *p == r.name);
-            let pct_w = match r.state {
-                Some(st) => measure(&fo.semibold, 14.0 * s, &format!("{}%", st.level)),
-                None => measure(&fo.regular, 14.0 * s, "—"),
+            let last = m.last_levels.get(i).copied().flatten();
+            let pct_w = match (r.state, last) {
+                (Some(st), _) => measure(&fo.semibold, 14.0 * s, &format!("{}%", st.level)),
+                (None, Some(l)) => measure(&fo.regular, 14.0 * s, &format!("{l}%")),
+                (None, None) => measure(&fo.regular, 14.0 * s, "—"),
             };
             // Pin button left of the percentage: the pin shows when pinned, or while the
             // card or the button is hovered or focused.
@@ -1283,8 +1287,16 @@ fn render_main(c: &mut Canvas, s: f32, t: &Theme, m: &FlyoutModel, tg: &mut Targ
                     c.rect(tx, by, fw, 3.0 * s, 1.5 * s, level_color(t, &st));
                 }
                 None => {
-                    c.text_right(&fo.regular, 14.0 * s, right, y + 27.0 * s, "—", t.text2);
+                    // The last known level, greyed, with "Not connected" and a grey bar.
+                    let pct = last.map_or("—".to_string(), |l| format!("{l}%"));
+                    c.text_right(&fo.regular, 14.0 * s, right, y + 27.0 * s, &pct, t.text2);
                     c.text(&fo.regular, 12.0 * s, tx, y + 45.0 * s, tr.not_connected, t.text2);
+                    if let Some(l) = last {
+                        let by = y + 56.0 * s;
+                        let bw = right - tx;
+                        c.rect(tx, by + s, bw, s, 0.5 * s, t.track);
+                        c.rect(tx, by, (bw * l as f32 / 100.0).max(3.0 * s), 3.0 * s, 1.5 * s, t.text3);
+                    }
                 }
             }
 
@@ -1774,9 +1786,19 @@ fn render_details(c: &mut Canvas, s: f32, t: &Theme, m: &FlyoutModel, i: usize, 
                 c.text(&fo.regular, 14.0 * s, px, y + 41.0 * s, &line1, t.text);
             }
         }
-        None => {
-            c.text(&fo.regular, 14.0 * s, tx, y + sh / 2.0 + 5.0 * s, tr.not_connected, t.text2);
-        }
+        None => match m.last_levels.get(i).copied().flatten() {
+            // The last known level, greyed, then "Not connected".
+            Some(l) => {
+                let pct = format!("{l}%");
+                c.text(&fo.semibold, 28.0 * s, tx, y + 46.0 * s, &pct, t.text3);
+                let px = tx + measure(&fo.semibold, 28.0 * s, &pct) + 16.0 * s;
+                let line = ellipsize(&fo.regular, 14.0 * s, tr.not_connected, x + cw - 16.0 * s - px);
+                c.text(&fo.regular, 14.0 * s, px, y + 41.0 * s, &line, t.text2);
+            }
+            None => {
+                c.text(&fo.regular, 14.0 * s, tx, y + sh / 2.0 + 5.0 * s, tr.not_connected, t.text2);
+            }
+        },
     }
     y += sh + 8.0 * s;
 

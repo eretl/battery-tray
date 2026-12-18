@@ -206,9 +206,10 @@ fn automatic_icon_shows_lowest_visible_connected_device() {
 
 #[test]
 fn tooltips_describe_state() {
-    assert_eq!(describe(&dev(Kind::Mouse, "G305", 55, false)), "G305: 55%");
-    assert_eq!(describe(&dev(Kind::Mouse, "G305", 55, true)), "G305: 55%, charging");
-    assert_eq!(describe(&offline(Kind::Mouse, "G305")), "G305: not connected");
+    assert_eq!(describe(&dev(Kind::Mouse, "G305", 55, false), Some(9)), "G305: 55%");
+    assert_eq!(describe(&dev(Kind::Mouse, "G305", 55, true), None), "G305: 55%, charging");
+    assert_eq!(describe(&offline(Kind::Mouse, "G305"), None), "G305: not connected");
+    assert_eq!(describe(&offline(Kind::Mouse, "G305"), Some(42)), "G305: not connected, 42%", "last level");
 }
 
 /// The tooltip buffer is 128 UTF-16 units including the terminating zero.

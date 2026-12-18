@@ -145,6 +145,11 @@ impl History {
         self.devices.get(name).map_or(&[], |v| v.as_slice())
     }
 
+    /// The last level recorded for a device (what a disconnected device shows).
+    pub fn last_level(&self, name: &str) -> Option<u8> {
+        self.samples(name).last().map(|s| s.level)
+    }
+
     /// Estimated time until empty (discharging) or full (charging), in seconds.
     pub fn estimate(&self, name: &str) -> Option<(bool, u64)> {
         let v = self.samples(name);
